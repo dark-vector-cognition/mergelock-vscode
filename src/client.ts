@@ -24,7 +24,6 @@ export interface MergeLockFinding {
   side?: string;
   message: string;
 }
-
 export interface MergeLockReceiptV2 {
   schema: "mergelock-receipt.v2" | string;
   receipt_id: string;
@@ -46,13 +45,11 @@ export interface MergeLockReceiptV2 {
   receipt_sha256: string;
   signature_b64url: string;
 }
-
 export interface ValidatedSettings {
   endpointUrl: string;
   baseRef: string;
   checkOnSave: boolean;
 }
-
 export interface EvaluateDiffRequest {
   endpointUrl: string;
   apiKey: string;
@@ -65,7 +62,6 @@ export interface EvaluateDiffRequest {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }
-
 export interface EvaluateDiffResult {
   verdict: MergeLockVerdict;
   evaluated: boolean;
@@ -91,7 +87,6 @@ export interface EvaluateDiffResult {
   receipt: MergeLockReceiptV2 | null;
   checkedAt: string;
 }
-
 export interface VerifyReceiptRequest {
   endpointUrl: string;
   receipt: MergeLockReceiptV2 | Record<string, unknown>;
@@ -99,7 +94,6 @@ export interface VerifyReceiptRequest {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
-
 export interface VerifyReceiptResult {
   valid: boolean;
   schema: string | null;
@@ -108,25 +102,14 @@ export interface VerifyReceiptResult {
   receiptSha256: string | null;
   reason: string | null;
 }
-
 export type MergeLockErrorCode =
-  | "AUTH_ERROR"
-  | "RATE_LIMITED"
-  | "BAD_DIFF"
-  | "NETWORK_ERROR"
-  | "INVALID_CONFIG"
-  | "PROTOCOL_ERROR";
+  "AUTH_ERROR" | "RATE_LIMITED" | "BAD_DIFF" | "NETWORK_ERROR" | "INVALID_CONFIG" | "PROTOCOL_ERROR";
 
 export class MergeLockClientError extends Error {
   readonly code: MergeLockErrorCode;
   readonly httpStatus?: number;
   readonly retryAfterSec?: number;
-
-  constructor(
-    code: MergeLockErrorCode,
-    message: string,
-    opts?: { httpStatus?: number; retryAfterSec?: number }
-  ) {
+  constructor(code: MergeLockErrorCode, message: string, opts?: { httpStatus?: number; retryAfterSec?: number }) {
     super(message);
     this.name = "MergeLockClientError";
     this.code = code;
@@ -134,90 +117,63 @@ export class MergeLockClientError extends Error {
     this.retryAfterSec = opts?.retryAfterSec;
   }
 }
-
 function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   return lower === "127.0.0.1" || lower === "localhost" || lower === "[::1]" || lower === "::1";
 }
-
 export function validateEndpointUrl(rawUrl: string): string {
   if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) {
-    throw new MergeLockClientError(
-      "INVALID_CONFIG",
-      "MergeLock endpointUrl must be a non-empty HTTPS URL."
-    );
+    throw new MergeLockClientError("INVALID_CONFIG", "MergeLock endpointUrl must be a non-empty HTTPS URL.");
   }
-
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
     throw new MergeLockClientError(
       "INVALID_CONFIG",
-      `Invalid MergeLock endpointUrl '${rawUrl}'. Expected an HTTPS URL such as ${DEFAULT_ENDPOINT_URL}.`
+      `Invalid MergeLock endpointUrl '${rawUrl}'. Expected an HTTPS URL such as ${DEFAULT_ENDPOINT_URL}.`,
     );
   }
-
   if (parsed.username || parsed.password) {
-    throw new MergeLockClientError(
-      "INVALID_CONFIG",
-      "MergeLock endpointUrl must not embed URL credentials."
-    );
+    throw new MergeLockClientError("INVALID_CONFIG", "MergeLock endpointUrl must not embed URL credentials.");
   }
-
   if (parsed.protocol === "https:") {
     return parsed.toString();
   }
-
   if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
     return parsed.toString();
   }
-
   throw new MergeLockClientError(
     "INVALID_CONFIG",
-    "MergeLock endpointUrl must use https:// (http:// is allowed only for localhost testing)."
+    "MergeLock endpointUrl must use https:// (http:// is allowed only for localhost testing).",
   );
 }
-
 export function validateSettings(raw: Record<string, unknown>): ValidatedSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new MergeLockClientError(
-      "INVALID_CONFIG",
-      "MergeLock configuration must be a settings object."
-    );
+    throw new MergeLockClientError("INVALID_CONFIG", "MergeLock configuration must be a settings object.");
   }
-
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_SETTING_KEYS.has(key)) {
       if (key.toLowerCase().includes("key") || key.toLowerCase().includes("token")) {
         throw new MergeLockClientError(
           "INVALID_CONFIG",
-          `Plaintext credential key 'mergelock.${key}' is forbidden in settings.json. Remove it and run 'MergeLock: Set Workspace API Key' to store your key in OS Keychain.`
+          `Plaintext credential key 'mergelock.${key}' is forbidden in settings.json. Remove it and run 'MergeLock: Set Workspace API Key' to store your key in OS Keychain.`,
         );
       }
       throw new MergeLockClientError(
         "INVALID_CONFIG",
-        `Unknown MergeLock setting 'mergelock.${key}'. Allowed settings: endpointUrl, baseRef, checkOnSave.`
+        `Unknown MergeLock setting 'mergelock.${key}'. Allowed settings: endpointUrl, baseRef, checkOnSave.`,
       );
     }
   }
-
-  const endpointRaw =
-    raw.endpointUrl === undefined ? DEFAULT_ENDPOINT_URL : raw.endpointUrl;
+  const endpointRaw = raw.endpointUrl === undefined ? DEFAULT_ENDPOINT_URL : raw.endpointUrl;
   if (typeof endpointRaw !== "string") {
-    throw new MergeLockClientError(
-      "INVALID_CONFIG",
-      "Setting 'mergelock.endpointUrl' must be a string."
-    );
+    throw new MergeLockClientError("INVALID_CONFIG", "Setting 'mergelock.endpointUrl' must be a string.");
   }
   const endpointUrl = validateEndpointUrl(endpointRaw);
-
   const baseRefRaw = raw.baseRef === undefined ? DEFAULT_BASE_REF : raw.baseRef;
   if (typeof baseRefRaw !== "string") {
-    throw new MergeLockClientError(
-      "INVALID_CONFIG",
-      "Setting 'mergelock.baseRef' must be a string."
-    );
+    throw new MergeLockClientError("INVALID_CONFIG", "Setting 'mergelock.baseRef' must be a string.");
   }
   let baseRef: string;
   try {
@@ -225,26 +181,15 @@ export function validateSettings(raw: Record<string, unknown>): ValidatedSetting
   } catch (err) {
     throw new MergeLockClientError(
       "INVALID_CONFIG",
-      err instanceof Error ? err.message : "Invalid mergelock.baseRef setting."
+      err instanceof Error ? err.message : "Invalid mergelock.baseRef setting.",
     );
   }
-
-  const checkOnSaveRaw =
-    raw.checkOnSave === undefined ? DEFAULT_CHECK_ON_SAVE : raw.checkOnSave;
+  const checkOnSaveRaw = raw.checkOnSave === undefined ? DEFAULT_CHECK_ON_SAVE : raw.checkOnSave;
   if (typeof checkOnSaveRaw !== "boolean") {
-    throw new MergeLockClientError(
-      "INVALID_CONFIG",
-      "Setting 'mergelock.checkOnSave' must be a boolean."
-    );
+    throw new MergeLockClientError("INVALID_CONFIG", "Setting 'mergelock.checkOnSave' must be a boolean.");
   }
-
-  return {
-    endpointUrl,
-    baseRef,
-    checkOnSave: checkOnSaveRaw,
-  };
+  return { endpointUrl, baseRef, checkOnSave: checkOnSaveRaw };
 }
-
 export function normalizeApiKey(rawKey: string): string {
   if (typeof rawKey !== "string") {
     throw new MergeLockClientError("AUTH_ERROR", "MergeLock API key must be a non-empty string.");
@@ -256,12 +201,11 @@ export function normalizeApiKey(rawKey: string): string {
   if (!API_KEY_RE.test(trimmed)) {
     throw new MergeLockClientError(
       "AUTH_ERROR",
-      "Invalid MergeLock API key format. Expected a key starting with 'mlk_'."
+      "Invalid MergeLock API key format. Expected a key starting with 'mlk_'.",
     );
   }
   return trimmed;
 }
-
 function isRecord(val: unknown): val is Record<string, unknown> {
   return Boolean(val && typeof val === "object" && !Array.isArray(val));
 }
@@ -274,11 +218,11 @@ function parseFinding(raw: unknown): MergeLockFinding | null {
   if (typeof ruleIdRaw !== "string" || typeof fileRaw !== "string" || typeof messageRaw !== "string") {
     return null;
   }
-  const lineNum = typeof raw.line === "number" && Number.isFinite(raw.line) ? Math.max(1, Math.trunc(raw.line)) : 1;
+  const lineNum =
+    typeof raw.line === "number" && Number.isFinite(raw.line) ? Math.max(1, Math.trunc(raw.line)) : 1;
   const sevRaw = typeof raw.severity === "string" ? raw.severity.toLowerCase() : "block";
   const severity: FindingSeverity =
     sevRaw === "warn" || sevRaw === "warning" || sevRaw === "info" ? "warn" : "block";
-
   return {
     ruleId: ruleIdRaw,
     file: fileRaw,
@@ -288,7 +232,6 @@ function parseFinding(raw: unknown): MergeLockFinding | null {
     message: messageRaw,
   };
 }
-
 function parseSafeHttpsUrl(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.trim().length === 0) return null;
   try {
@@ -298,14 +241,12 @@ function parseSafeHttpsUrl(raw: unknown): string | null {
     return null;
   }
 }
-
 function parseQuotaWindow(raw: unknown, plan: string | null): "lifetime" | "monthly" | null {
   if (raw === "lifetime" || raw === "monthly") return raw;
   if (plan === "free") return "lifetime";
   if (plan === "pro" || plan === "team" || plan === "starter" || plan === "workspace") return "monthly";
   return null;
 }
-
 function parseReceiptObject(raw: unknown): MergeLockReceiptV2 | null {
   if (!isRecord(raw)) return null;
   if (
@@ -335,7 +276,6 @@ function parseReceiptObject(raw: unknown): MergeLockReceiptV2 | null {
   }
   return raw as unknown as MergeLockReceiptV2;
 }
-
 function extractMcpToolPayload(resultObj: Record<string, unknown>): Record<string, unknown> {
   if (isRecord(resultObj.structuredContent)) {
     return resultObj.structuredContent;
@@ -351,7 +291,7 @@ function extractMcpToolPayload(resultObj: Record<string, unknown>): Record<strin
         } catch {
           throw new MergeLockClientError(
             "PROTOCOL_ERROR",
-            "MergeLock MCP response contained malformed JSON text content."
+            "MergeLock MCP response contained malformed JSON text content.",
           );
         }
       }
@@ -359,46 +299,42 @@ function extractMcpToolPayload(resultObj: Record<string, unknown>): Record<strin
   }
   throw new MergeLockClientError(
     "PROTOCOL_ERROR",
-    "MergeLock MCP response did not include structuredContent or text payload."
+    "MergeLock MCP response did not include structuredContent or text payload.",
   );
 }
-
 function matchesExpectedRpcId(obj: Record<string, unknown>, expectedId: string): boolean {
   if (obj.jsonrpc !== "2.0") return false;
   if (obj.id === expectedId) return true;
   if (isRecord(obj.error) && obj.id === null) return true;
   return false;
 }
-
+function parseSseDataBlock(block: string, httpStatus: number): Record<string, unknown> | null {
+  const dataLines: string[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+  }
+  if (dataLines.length === 0) return null;
+  const joined = dataLines.join("\n").trim();
+  if (!joined || joined === "[DONE]") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(joined) as unknown;
+  } catch {
+    throw new MergeLockClientError(
+      "PROTOCOL_ERROR",
+      `Malformed JSON in MergeLock SSE event stream (HTTP ${httpStatus}).`,
+      { httpStatus },
+    );
+  }
+  return isRecord(parsed) ? parsed : null;
+}
 function parseSseJsonRpc(rawSse: string, expectedId: string, httpStatus: number): Record<string, unknown> {
-  const blocks = rawSse.split(/\r?\n\r?\n/);
   let sawAnyJson = false;
-  for (const block of blocks) {
-    const lines = block.split(/\r?\n/);
-    const dataLines: string[] = [];
-    for (const line of lines) {
-      if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) continue;
-    const joined = dataLines.join("\n").trim();
-    if (!joined || joined === "[DONE]") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(joined) as unknown;
-    } catch {
-      throw new MergeLockClientError(
-        "PROTOCOL_ERROR",
-        `Malformed JSON in MergeLock SSE event stream (HTTP ${httpStatus}).`,
-        { httpStatus }
-      );
-    }
-    if (isRecord(parsed)) {
+  for (const block of rawSse.split(/\r?\n\r?\n/)) {
+    const parsed = parseSseDataBlock(block, httpStatus);
+    if (parsed) {
       sawAnyJson = true;
-      if (matchesExpectedRpcId(parsed, expectedId)) {
-        return parsed;
-      }
+      if (matchesExpectedRpcId(parsed, expectedId)) return parsed;
     }
   }
   throw new MergeLockClientError(
@@ -406,10 +342,62 @@ function parseSseJsonRpc(rawSse: string, expectedId: string, httpStatus: number)
     sawAnyJson
       ? "MergeLock SSE stream did not contain a JSON-RPC 2.0 response matching the request ID."
       : `Unexpected empty SSE stream from MergeLock (HTTP ${httpStatus}).`,
-    { httpStatus }
+    { httpStatus },
   );
 }
-
+async function readSseJsonRpcStream(
+  response: Response,
+  expectedId: string,
+  httpStatus: number,
+): Promise<Record<string, unknown>> {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    return parseSseJsonRpc(await response.text(), expectedId, httpStatus);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let sawAnyJson = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (value) buffer += decoder.decode(value, { stream: !done });
+      else if (done) buffer += decoder.decode();
+      let sepMatch = /\r?\n\r?\n/.exec(buffer);
+      while (sepMatch) {
+        const block = buffer.slice(0, sepMatch.index);
+        buffer = buffer.slice(sepMatch.index + sepMatch[0].length);
+        const parsed = parseSseDataBlock(block, httpStatus);
+        if (parsed) {
+          sawAnyJson = true;
+          if (matchesExpectedRpcId(parsed, expectedId)) {
+            await reader.cancel().catch(() => undefined);
+            return parsed;
+          }
+        }
+        sepMatch = /\r?\n\r?\n/.exec(buffer);
+      }
+      if (done) {
+        if (buffer.trim().length > 0) {
+          const parsed = parseSseDataBlock(buffer, httpStatus);
+          if (parsed) {
+            sawAnyJson = true;
+            if (matchesExpectedRpcId(parsed, expectedId)) return parsed;
+          }
+        }
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  throw new MergeLockClientError(
+    "PROTOCOL_ERROR",
+    sawAnyJson
+      ? "MergeLock SSE stream did not contain a JSON-RPC 2.0 response matching the request ID."
+      : `Unexpected empty SSE stream from MergeLock (HTTP ${httpStatus}).`,
+    { httpStatus },
+  );
+}
 async function postJsonRpc(params: {
   endpointUrl: string;
   headers: Record<string, string>;
@@ -428,12 +416,10 @@ async function postJsonRpc(params: {
       params.externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
   }
-
   // Start the time budget before initiating the network wait.
   const timer = setTimeout(() => {
     controller.abort();
   }, params.timeoutMs);
-
   try {
     let response: Response;
     try {
@@ -451,51 +437,74 @@ async function postJsonRpc(params: {
       if (controller.signal.aborted) {
         throw new MergeLockClientError(
           "NETWORK_ERROR",
-          `MergeLock request timed out after ${params.timeoutMs}ms.`
+          `MergeLock request timed out after ${params.timeoutMs}ms.`,
         );
       }
       const detail = err instanceof Error ? err.message : String(err);
       throw new MergeLockClientError(
         "NETWORK_ERROR",
-        `Unable to reach MergeLock endpoint (${params.endpointUrl}): ${detail}`
+        `Unable to reach MergeLock endpoint (${params.endpointUrl}): ${detail}`,
       );
     }
-
     const retryHeader = response.headers.get("Retry-After");
     const retryParsed = retryHeader ? Number.parseInt(retryHeader, 10) : Number.NaN;
     const retryAfterSec = Number.isFinite(retryParsed) && retryParsed > 0 ? retryParsed : undefined;
-
     if (response.status === 401 || response.status === 403) {
       throw new MergeLockClientError(
         "AUTH_ERROR",
         "MergeLock API key was rejected (HTTP " +
           String(response.status) +
           "). Run 'MergeLock: Set Workspace API Key' to connect an active mlk_ key.",
-        { httpStatus: response.status }
+        { httpStatus: response.status },
       );
     }
-
     if (response.status === 429) {
       const waitHint = retryAfterSec ? ` Retry after ${retryAfterSec}s.` : "";
+      throw new MergeLockClientError("RATE_LIMITED", `MergeLock rate limit reached (HTTP 429).${waitHint}`, {
+        httpStatus: 429,
+        retryAfterSec,
+      });
+    }
+    const contentType = (response.headers.get("Content-Type") ?? "").toLowerCase();
+    if (contentType.startsWith("text/event-stream")) {
+      try {
+        const sseJson = await readSseJsonRpcStream(response, params.expectedId, response.status);
+        return { status: response.status, retryAfterSec, json: sseJson };
+      } catch (err) {
+        if (err instanceof MergeLockClientError) throw err;
+        if (params.externalSignal?.aborted) {
+          throw new MergeLockClientError("NETWORK_ERROR", "MergeLock check cancelled by newer request.");
+        }
+        if (controller.signal.aborted) {
+          throw new MergeLockClientError(
+            "NETWORK_ERROR",
+            `MergeLock request timed out after ${params.timeoutMs}ms.`,
+          );
+        }
+        throw new MergeLockClientError(
+          "NETWORK_ERROR",
+          `SSE stream interrupted: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    let rawText: string;
+    try {
+      rawText = await response.text();
+    } catch (err) {
+      if (params.externalSignal?.aborted) {
+        throw new MergeLockClientError("NETWORK_ERROR", "MergeLock check cancelled by newer request.");
+      }
+      if (controller.signal.aborted) {
+        throw new MergeLockClientError(
+          "NETWORK_ERROR",
+          `MergeLock request timed out after ${params.timeoutMs}ms.`,
+        );
+      }
       throw new MergeLockClientError(
-        "RATE_LIMITED",
-        `MergeLock rate limit reached (HTTP 429).${waitHint}`,
-        { httpStatus: 429, retryAfterSec }
+        "NETWORK_ERROR",
+        `Response read failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-
-    const contentType = (response.headers.get("Content-Type") ?? "").toLowerCase();
-    const rawText = await response.text();
-
-    if (contentType.startsWith("text/event-stream")) {
-      const sseJson = parseSseJsonRpc(rawText, params.expectedId, response.status);
-      return {
-        status: response.status,
-        retryAfterSec,
-        json: sseJson,
-      };
-    }
-
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(rawText) as unknown;
@@ -503,23 +512,19 @@ async function postJsonRpc(params: {
       throw new MergeLockClientError(
         "PROTOCOL_ERROR",
         `Unexpected non-JSON response from MergeLock (HTTP ${response.status}).`,
-        { httpStatus: response.status }
+        {
+          httpStatus: response.status,
+        },
       );
     }
-
     if (!isRecord(parsedJson) || !matchesExpectedRpcId(parsedJson, params.expectedId)) {
       throw new MergeLockClientError(
         "PROTOCOL_ERROR",
         "MergeLock response was not a valid JSON-RPC 2.0 object matching the request ID.",
-        { httpStatus: response.status }
+        { httpStatus: response.status },
       );
     }
-
-    return {
-      status: response.status,
-      retryAfterSec,
-      json: parsedJson,
-    };
+    return { status: response.status, retryAfterSec, json: parsedJson };
   } finally {
     clearTimeout(timer);
     if (params.externalSignal) {
@@ -527,17 +532,13 @@ async function postJsonRpc(params: {
     }
   }
 }
-
 export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDiffResult> {
   const endpointUrl = validateEndpointUrl(req.endpointUrl);
   const apiKey = normalizeApiKey(req.apiKey);
   const fetchImpl = req.fetchImpl ?? fetch;
   const timeoutMs = req.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const requestId = `mlk-ide-${randomUUID()}`;
-
-  const toolArgs: Record<string, unknown> = {
-    diff: req.diff,
-  };
+  const toolArgs: Record<string, unknown> = { diff: req.diff };
   if (typeof req.repoName === "string" && req.repoName.trim().length > 0) {
     toolArgs.repo_name = req.repoName.trim().slice(0, 256);
   }
@@ -547,7 +548,6 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
   if (typeof req.prBody === "string" && req.prBody.length > 0) {
     toolArgs.pr_body = req.prBody;
   }
-
   // MergeLock's hosted clearinghouse endpoint (and any compatible custom endpoint configured via
   // mergelock.endpointUrl) operates as a stateless Streamable HTTP MCP endpoint: each POST /mcp
   // carries MCP-Protocol-Version: 2025-03-26 and invokes tools/call directly without requiring a
@@ -563,22 +563,13 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
         Authorization: `Bearer ${apiKey}`,
         "User-Agent": req.userAgent ?? "mergelock-vscode/1.0.0 (vscode)",
       },
-      body: {
-        jsonrpc: "2.0",
-        id: callId,
-        method: "tools/call",
-        params: {
-          name: toolName,
-          arguments: toolArgs,
-        },
-      },
+      body: { jsonrpc: "2.0", id: callId, method: "tools/call", params: { name: toolName, arguments: toolArgs } },
       expectedId: callId,
       timeoutMs,
       externalSignal: req.signal,
       fetchImpl,
     });
   };
-
   let { status, retryAfterSec, json } = await sendToolCall(MCP_TOOL_VERIFY_DIFF, "1");
   if (
     isRecord(json.error) &&
@@ -588,39 +579,33 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
   ) {
     ({ status, retryAfterSec, json } = await sendToolCall(MCP_TOOL_EVALUATE_DIFF_ALIAS, "2"));
   }
-
   if (isRecord(json.error)) {
     const code = typeof json.error.code === "number" ? json.error.code : 0;
-    const message =
-      typeof json.error.message === "string" ? json.error.message : "MergeLock RPC error";
-
+    const message = typeof json.error.message === "string" ? json.error.message : "MergeLock RPC error";
     if (code === -32001) {
       throw new MergeLockClientError(
         "AUTH_ERROR",
         "MergeLock API key is invalid or revoked. Run 'MergeLock: Set Workspace API Key' to update it.",
-        { httpStatus: status }
+        { httpStatus: status },
       );
     }
     if (code === -32005) {
-      throw new MergeLockClientError("RATE_LIMITED", message, {
-        httpStatus: status,
-        retryAfterSec,
-      });
+      throw new MergeLockClientError("RATE_LIMITED", message, { httpStatus: status, retryAfterSec });
     }
     if (code === -32602 || status === 400) {
       throw new MergeLockClientError("BAD_DIFF", message, { httpStatus: status });
     }
     throw new MergeLockClientError("PROTOCOL_ERROR", message, { httpStatus: status });
   }
-
   if (status < 200 || status >= 300 || !isRecord(json.result)) {
     throw new MergeLockClientError(
       "PROTOCOL_ERROR",
       `MergeLock returned unexpected HTTP ${status} without a JSON-RPC result.`,
-      { httpStatus: status }
+      {
+        httpStatus: status,
+      },
     );
   }
-
   const payload = extractMcpToolPayload(json.result);
   if (json.result.isError === true || typeof payload.error === "string") {
     const reason =
@@ -631,10 +616,8 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
           : "MergeLock reported a tool error.";
     throw new MergeLockClientError("BAD_DIFF", reason, { httpStatus: status });
   }
-
   const checkedAt = new Date().toISOString();
   const isHeld = payload.quota_exceeded === true || payload.verdict === "HELD";
-
   if (isHeld) {
     const holdReceipt = parseReceiptObject(payload.hold_receipt ?? payload.receipt);
     const plan = typeof payload.plan === "string" ? payload.plan : null;
@@ -646,45 +629,35 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
         ? payload.hold_id
         : typeof payload.receipt_id === "string"
           ? payload.receipt_id
-          : holdReceipt?.receipt_id ?? null;
+          : (holdReceipt?.receipt_id ?? null);
     const defaultHoldSummary =
       quotaWindow === "lifetime"
         ? "Starter lifetime MergeLock validation allowance reached. This diff was held and not evaluated."
         : "Monthly MergeLock validation allowance reached. This diff was held and not evaluated.";
-
     return {
-      verdict: "HELD",
-      evaluated: false,
-      quotaExceeded: true,
-      consumesQuota: false,
-      docsOnly: false,
-      oversized: false,
-      plan,
-      quotaWindow,
+      verdict: "HELD", evaluated: false, quotaExceeded: true, consumesQuota: false, docsOnly: false, oversized: false,
+      plan, quotaWindow,
       used: typeof payload.used === "number" ? payload.used : null,
       monthlyLimit: typeof payload.monthly_limit === "number" ? payload.monthly_limit : null,
       repoLimit: typeof payload.repo_limit === "number" ? payload.repo_limit : null,
-      changedFiles: 0,
-      durationMs: null,
-      findingCount: 0,
-      findings: [],
+      changedFiles: 0, durationMs: null, findingCount: 0, findings: [],
       reason: typeof payload.reason === "string" ? payload.reason : "quota_exceeded",
       summary: typeof payload.summary === "string" ? payload.summary : defaultHoldSummary,
-      upgradeUrl: safeUpgradeUrl,
-      receiptId,
-      vaultUrl,
+      upgradeUrl: safeUpgradeUrl, receiptId, vaultUrl,
       attestationLocked: payload.attestation_locked === true || (holdReceipt === null && plan !== "team"),
-      receipt: holdReceipt,
-      checkedAt,
+      receipt: holdReceipt, checkedAt,
     };
   }
-
+  const evaluated = payload.evaluated !== false;
+  const docsOnly = payload.docs_only === true;
+  const oversized = payload.oversized === true;
   const rawVerdict = typeof payload.verdict === "string" ? payload.verdict : "ACTION_REQUIRED";
-  const verdict: MergeLockVerdict =
-    rawVerdict === "PASS" || rawVerdict === "FAIL" || rawVerdict === "ACTION_REQUIRED"
+  const contradictoryPass = rawVerdict === "PASS" && (oversized || (!evaluated && !docsOnly));
+  const verdict: MergeLockVerdict = contradictoryPass
+    ? "ACTION_REQUIRED"
+    : rawVerdict === "PASS" || rawVerdict === "FAIL" || rawVerdict === "ACTION_REQUIRED"
       ? rawVerdict
       : "ACTION_REQUIRED";
-
   const findings: MergeLockFinding[] = [];
   if (Array.isArray(payload.findings)) {
     for (const item of payload.findings) {
@@ -692,50 +665,37 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
       if (parsed) findings.push(parsed);
     }
   }
-
   const receipt = parseReceiptObject(payload.receipt);
   const plan = typeof payload.plan === "string" ? payload.plan : null;
   const quotaWindow = parseQuotaWindow(payload.quota_window, plan);
-  const receiptId =
-    typeof payload.receipt_id === "string" ? payload.receipt_id : receipt?.receipt_id ?? null;
-
+  const receiptId = typeof payload.receipt_id === "string" ? payload.receipt_id : (receipt?.receipt_id ?? null);
+  const normalizedReason =
+    typeof payload.reason === "string"
+      ? payload.reason
+      : contradictoryPass
+        ? "Diff was not fully evaluated by MergeLock; stage or commit smaller changes to verify."
+        : null;
   return {
-    verdict,
-    evaluated: payload.evaluated !== false,
-    quotaExceeded: false,
-    consumesQuota: payload.consumes_quota === true,
-    docsOnly: payload.docs_only === true,
-    oversized: payload.oversized === true,
-    plan,
-    quotaWindow,
+    verdict, evaluated, quotaExceeded: false, consumesQuota: payload.consumes_quota === true, docsOnly, oversized,
+    plan, quotaWindow,
     used: typeof payload.used === "number" ? payload.used : null,
     monthlyLimit: typeof payload.monthly_limit === "number" ? payload.monthly_limit : null,
     repoLimit: typeof payload.repo_limit === "number" ? payload.repo_limit : null,
     changedFiles: typeof payload.changed_files === "number" ? payload.changed_files : 0,
     durationMs: typeof payload.duration_ms === "number" ? payload.duration_ms : null,
-    findingCount:
-      typeof payload.finding_count === "number" ? payload.finding_count : findings.length,
-    findings,
-    reason: typeof payload.reason === "string" ? payload.reason : null,
+    findingCount: typeof payload.finding_count === "number" ? payload.finding_count : findings.length,
+    findings, reason: normalizedReason,
     summary: typeof payload.summary === "string" ? payload.summary : null,
-    upgradeUrl: null,
-    receiptId,
-    vaultUrl: parseSafeHttpsUrl(payload.vault_url),
-    attestationLocked: payload.attestation_locked === true,
-    receipt,
-    checkedAt,
+    upgradeUrl: null, receiptId, vaultUrl: parseSafeHttpsUrl(payload.vault_url),
+    attestationLocked: payload.attestation_locked === true, receipt, checkedAt,
   };
 }
-
-export async function verifyReceiptRemote(
-  req: VerifyReceiptRequest
-): Promise<VerifyReceiptResult> {
+export async function verifyReceiptRemote(req: VerifyReceiptRequest): Promise<VerifyReceiptResult> {
   // Uses the same stateless Streamable HTTP direct tools/call contract as evaluateDiff (see comment above).
   const endpointUrl = validateEndpointUrl(req.endpointUrl);
   const fetchImpl = req.fetchImpl ?? fetch;
   const timeoutMs = req.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const requestId = `mlk-verify-${randomUUID()}`;
-
   const { status, json } = await postJsonRpc({
     endpointUrl,
     headers: {
@@ -748,28 +708,19 @@ export async function verifyReceiptRemote(
       jsonrpc: "2.0",
       id: requestId,
       method: "tools/call",
-      params: {
-        name: MCP_TOOL_VERIFY_RECEIPT,
-        arguments: {
-          receipt: req.receipt,
-        },
-      },
+      params: { name: MCP_TOOL_VERIFY_RECEIPT, arguments: { receipt: req.receipt } },
     },
     expectedId: requestId,
     timeoutMs,
     fetchImpl,
   });
-
   if (isRecord(json.error) || !isRecord(json.result) || status < 200 || status >= 300) {
     const msg =
-      isRecord(json.error) && typeof json.error.message === "string"
-        ? json.error.message
-        : `HTTP ${status}`;
+      isRecord(json.error) && typeof json.error.message === "string" ? json.error.message : `HTTP ${status}`;
     throw new MergeLockClientError("PROTOCOL_ERROR", `Receipt verification failed: ${msg}`, {
       httpStatus: status,
     });
   }
-
   if (json.result.isError === true) {
     let reason = "MergeLock reported a receipt verification tool error.";
     try {
@@ -784,14 +735,11 @@ export async function verifyReceiptRemote(
       httpStatus: status,
     });
   }
-
   const payload = extractMcpToolPayload(json.result);
   if (typeof payload.error === "string") {
-    throw new MergeLockClientError(
-      "PROTOCOL_ERROR",
-      `Receipt verification failed: ${payload.error}`,
-      { httpStatus: status }
-    );
+    throw new MergeLockClientError("PROTOCOL_ERROR", `Receipt verification failed: ${payload.error}`, {
+      httpStatus: status,
+    });
   }
   return {
     valid: payload.valid === true,

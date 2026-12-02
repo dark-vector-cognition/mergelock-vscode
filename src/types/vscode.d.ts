@@ -52,6 +52,7 @@ declare module "vscode" {
   }
   export namespace window {
     export const activeTextEditor: { readonly document: TextDocument } | undefined;
+    export const onDidChangeActiveTextEditor: Event<{ readonly document: TextDocument } | undefined> | undefined;
     export function createStatusBarItem(alignment?: StatusBarAlignment, priority?: number): StatusBarItem;
     export function createOutputChannel(name: string): OutputChannel;
     export function createWebviewPanel(viewType: string, title: string, showOptions: ViewColumn | { readonly viewColumn: ViewColumn; readonly preserveFocus?: boolean }, options?: WebviewOptions & { readonly retainContextWhenHidden?: boolean }): WebviewPanel;

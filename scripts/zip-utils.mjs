@@ -55,47 +55,32 @@ export function buildZipBuffer(entries) {
     const method = useDeflate ? 8 : 0;
     const compressedData = useDeflate ? deflated : rawData;
 
-    const flags = 0x0800; // Bit 11: UTF-8 filename and comment
-
+    const flags = 0x0800;
     const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt16LE(flags, 6);
-    localHeader.writeUInt16LE(method, 8);
-    localHeader.writeUInt16LE(dosTime, 10);
-    localHeader.writeUInt16LE(dosDate, 12);
-    localHeader.writeUInt32LE(checksum, 14);
-    localHeader.writeUInt32LE(compressedData.length, 18);
-    localHeader.writeUInt32LE(rawData.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt32LE(0x04034b50, 0); localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(flags, 6); localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(dosTime, 10); localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(checksum, 14); localHeader.writeUInt32LE(compressedData.length, 18);
+    localHeader.writeUInt32LE(rawData.length, 22); localHeader.writeUInt16LE(nameBuf.length, 26);
     localHeader.writeUInt16LE(0, 28);
     localParts.push(localHeader, nameBuf, compressedData);
 
     const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(0x0314, 4);
-    centralHeader.writeUInt16LE(20, 6);
-    centralHeader.writeUInt16LE(flags, 8);
-    centralHeader.writeUInt16LE(method, 10);
-    centralHeader.writeUInt16LE(dosTime, 12);
-    centralHeader.writeUInt16LE(dosDate, 14);
-    centralHeader.writeUInt32LE(checksum, 16);
-    centralHeader.writeUInt32LE(compressedData.length, 20);
-    centralHeader.writeUInt32LE(rawData.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUint32LE?.(0, 30);
-    centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
+    centralHeader.writeUInt32LE(0x02014b50, 0); centralHeader.writeUInt16LE(0x0314, 4);
+    centralHeader.writeUInt16LE(20, 6); centralHeader.writeUInt16LE(flags, 8);
+    centralHeader.writeUInt16LE(method, 10); centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14); centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(compressedData.length, 20); centralHeader.writeUInt32LE(rawData.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28); centralHeader.writeUint32LE?.(0, 30);
+    centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38); centralHeader.writeUInt32LE(offset, 42);
     centralParts.push(centralHeader, nameBuf);
     offset += localHeader.length + nameBuf.length + compressedData.length;
   }
 
   const centralDirBuf = Buffer.concat(centralParts);
   const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralDirBuf.length, 12);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10); eocd.writeUInt32LE(centralDirBuf.length, 12);
   eocd.writeUInt32LE(offset, 16);
   return Buffer.concat([...localParts, centralDirBuf, eocd]);
 }
