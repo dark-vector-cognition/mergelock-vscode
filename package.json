@@ -1,0 +1,101 @@
+{
+  "name": "mergelock",
+  "displayName": "MergeLock",
+  "description": "Agents write the code. MergeLock notarizes the handoff. Deterministic pre-push git diff integrity checks for VS Code, Cursor, Windsurf, and VSCodium, with Ed25519 Audit Vault receipts (0 LLMs, 0 raw diffs stored).",
+  "version": "1.0.0",
+  "publisher": "dark-vector-cognition",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "homepage": "https://darkvectorcognition.ai/mergelock/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dark-vector-cognition/mergelock-vscode.git"
+  },
+  "bugs": {
+    "url": "https://mergelock.darkvectorcognition.ai/feedback"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "git",
+    "diff",
+    "integrity",
+    "testing",
+    "ed25519",
+    "cursor",
+    "windsurf",
+    "mcp"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "mergelock.checkDiff",
+        "title": "MergeLock: Check Uncommitted & Staged Diff"
+      },
+      {
+        "command": "mergelock.checkBranchDiff",
+        "title": "MergeLock: Check Branch Diff Against Base"
+      },
+      {
+        "command": "mergelock.setApiKey",
+        "title": "MergeLock: Set Workspace API Key"
+      },
+      {
+        "command": "mergelock.clearApiKey",
+        "title": "MergeLock: Clear Workspace API Key"
+      },
+      {
+        "command": "mergelock.showCertificate",
+        "title": "MergeLock: View Latest Integrity Certificate"
+      },
+      {
+        "command": "mergelock.reportFeedback",
+        "title": "MergeLock: Report False Positive or Feedback"
+      }
+    ],
+    "configuration": {
+      "title": "MergeLock",
+      "properties": {
+        "mergelock.endpointUrl": {
+          "type": "string",
+          "default": "https://mergelock.darkvectorcognition.ai/mcp",
+          "scope": "machine",
+          "description": "HTTPS endpoint URL for the MergeLock Remote MCP service. Machine-scoped so untrusted workspace settings cannot redirect API keys or diffs."
+        },
+        "mergelock.baseRef": {
+          "type": "string",
+          "default": "origin/HEAD",
+          "scope": "resource",
+          "description": "Base Git reference compared by MergeLock: Check Branch Diff Against Base (for example origin/HEAD or origin/main)."
+        },
+        "mergelock.checkOnSave": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Opt-in (machine/user setting only): automatically check the full uncommitted, staged, and untracked working-tree diff (with a 1500ms debounce) when saving test, CI workflow, or SQL files. Each distinct billable diff consumes 1 validation from your plan allowance (Starter includes 25 lifetime private validations)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "npm run typecheck && npm run build && node scripts/pack-vsix.mjs && node --test tests/extension.test.mjs",
+    "package": "npm run typecheck && npm run build && node scripts/pack-vsix.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3"
+  }
+}
