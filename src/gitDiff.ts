@@ -469,15 +469,17 @@ async function appendUntrackedFiles(params: {
       if (code === "ELOOP" || code === "EMLINK") {
         reasons.push(`Skipped untracked symbolic link '${gitPath}'.`);
       } else {
+        let isSym = false;
         try {
-          if (fs.lstatSync(absPath).isSymbolicLink()) {
-            reasons.push(`Skipped untracked symbolic link '${gitPath}'.`);
-            continue;
-          }
+          isSym = fs.lstatSync(absPath).isSymbolicLink();
         } catch {
-          // Fall through to generic reason
+          isSym = false;
         }
-        reasons.push(`Skipped unreadable or non-regular untracked file '${gitPath}'.`);
+        reasons.push(
+          isSym
+            ? `Skipped untracked symbolic link '${gitPath}'.`
+            : `Skipped unreadable or non-regular untracked file '${gitPath}'.`,
+        );
       }
       continue;
     }
@@ -522,8 +524,8 @@ async function appendUntrackedFiles(params: {
     } finally {
       try {
         fs.closeSync(fd);
-      } catch {
-        // Ignore close error
+      } catch (closeErr) {
+        if ((closeErr as NodeJS.ErrnoException)?.code === "EIO") truncated = true;
       }
     }
     const block = buildUntrackedFileDiffBlock(gitPath, fileBuf);

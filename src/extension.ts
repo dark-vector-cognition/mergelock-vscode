@@ -503,8 +503,8 @@ async function walkDirAsync(
             ? `sym:${await fs.promises.readlink(full, "utf8")}:${st.mtimeNs}`
             : `${st.isDirectory() ? "dir" : "file"}:${st.size}:${st.mtimeNs}`,
         );
-      } catch {
-        // Vanished mid-walk
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return false;
       }
     }
   }

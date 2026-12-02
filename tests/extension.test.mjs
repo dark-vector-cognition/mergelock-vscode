@@ -1084,7 +1084,7 @@ test("Round 5 regressions: streaming SSE without EOF, unevaluated oversized guar
     serverCase = "DOCS_ONLY_PASS";
     assert.equal((await evaluateDiff({ endpointUrl: rawUrl, apiKey: "mlk_r5_stream_key_12345", diff: SAMPLE_DIFF })).verdict, "PASS");
   } finally {
-    for (const s of openSseSockets) { try { s.destroy(); } catch {} }
+    for (const s of openSseSockets) { if (!s.destroyed) s.destroy(); }
     await new Promise((r) => rawHttp.close(() => r()));
   }
 
