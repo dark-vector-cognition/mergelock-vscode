@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: OIDC Trusted Publish
+  verify:
+    name: Build, Test, and Attest VSIX
     if: >-
       (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
@@ -28,7 +28,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      vsix_name: ${{ steps.prepare.outputs.vsix_name }}
+      vsix_sha256: ${{ steps.prepare.outputs.vsix_sha256 }}
+      vsce_tar_sha256: ${{ steps.prepare.outputs.vsce_tar_sha256 }}
 
     steps:
       - name: Checkout repository
@@ -48,7 +51,7 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Verify release tag, checksums, and test suite
+      - name: Verify release tag, source parity, checksums, and test suite
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,6 +89,12 @@ jobs:
             pnpm install --frozen-lockfile
             pnpm test
           )
+
+          BUILT_VSIX="tag-src/${EXPECTED_VSIX}"
+          if [[ ! -f "${BUILT_VSIX}" ]]; then
+            echo "::error::Expected tag build VSIX at ${BUILT_VSIX}."
+            exit 1
+          fi
 
           RELEASE_JSON="$(gh api "repos/${GITHUB_REPO}/releases/tags/${RELEASE_TAG}")"
           HAS_VSIX="$(
@@ -125,29 +134,129 @@ jobs:
               sha256sum -c --strict SHA256SUMS.txt
             )
           else
-            cp "tag-src/${EXPECTED_VSIX}" "release-assets/${EXPECTED_VSIX}"
+            cp "${BUILT_VSIX}" "release-assets/${EXPECTED_VSIX}"
           fi
 
           VSIX_PATH="release-assets/${EXPECTED_VSIX}"
-          VSIX_PATH="${VSIX_PATH}" EXPECTED_VERSION="${VERSION}" node --input-type=module -e '
+          VSIX_PATH="${VSIX_PATH}" BUILT_VSIX="${BUILT_VSIX}" EXPECTED_VERSION="${VERSION}" node --input-type=module -e '
             import assert from "node:assert/strict";
             import * as fs from "node:fs";
             import { readZipEntriesInMemory } from "./scripts/zip-utils.mjs";
 
-            const entries = readZipEntriesInMemory(fs.readFileSync(process.env.VSIX_PATH));
-            const pkgBuf = entries.get("extension/package.json");
-            assert.ok(pkgBuf, "Missing extension/package.json inside VSIX");
-            const pkg = JSON.parse(pkgBuf.toString("utf8"));
+            function readStrictZip(filePath) {
+              const entries = readZipEntriesInMemory(fs.readFileSync(filePath));
+              const lowerSeen = new Set();
+              for (const name of entries.keys()) {
+                const lower = name.toLowerCase();
+                assert.equal(lowerSeen.has(lower), false, `Duplicate case-insensitive VSIX entry: ${name}`);
+                lowerSeen.add(lower);
+              }
+              return entries;
+            }
+
+            const targetEntries = readStrictZip(process.env.VSIX_PATH);
+            const builtEntries = readStrictZip(process.env.BUILT_VSIX);
+
+            assert.equal(
+              targetEntries.size,
+              builtEntries.size,
+              "Release VSIX entry count does not match tagged source build"
+            );
+            for (const [entryName, builtBuf] of builtEntries.entries()) {
+              assert.equal(
+                targetEntries.has(entryName),
+                true,
+                `Release VSIX is missing tagged source entry: ${entryName}`
+              );
+              const targetBuf = targetEntries.get(entryName);
+              assert.equal(
+                Buffer.compare(targetBuf, builtBuf),
+                0,
+                `Release VSIX entry ${entryName} differs from tagged source build`
+              );
+            }
+
+            const pkgEntry = [...targetEntries.entries()].find(
+              ([k]) => k.toLowerCase() === "extension/package.json"
+            );
+            assert.ok(pkgEntry, "Missing extension/package.json inside VSIX");
+            assert.equal(pkgEntry[0], "extension/package.json");
+            const pkg = JSON.parse(pkgEntry[1].toString("utf8"));
             assert.equal(pkg.publisher, "dark-vector-cognition");
             assert.equal(pkg.name, "mergelock");
             assert.equal(pkg.version, process.env.EXPECTED_VERSION);
           '
 
-          echo "vsix_path=${VSIX_PATH}" >> "${GITHUB_OUTPUT}"
+          rm -rf vsce-cli
+          mkdir -p vsce-cli
+          npm install --prefix vsce-cli --ignore-scripts --no-audit --no-fund --save-exact @vscode/vsce@4.1.1
+          tar -czf release-assets/vsce-cli.tar.gz -C vsce-cli node_modules
 
-      - name: Publish verified VSIX to VS Code Marketplace via OIDC
+          VSIX_SHA256="$(sha256sum "${VSIX_PATH}" | awk '{print $1}')"
+          VSCE_TAR_SHA256="$(sha256sum release-assets/vsce-cli.tar.gz | awk '{print $1}')"
+          echo "vsix_name=${EXPECTED_VSIX}" >> "${GITHUB_OUTPUT}"
+          echo "vsix_sha256=${VSIX_SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "vsce_tar_sha256=${VSCE_TAR_SHA256}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload verified VSIX and publisher CLI bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-vsix
+          path: |
+            release-assets/${{ steps.prepare.outputs.vsix_name }}
+            release-assets/vsce-cli.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: OIDC Trusted Publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: none
+      id-token: write
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Download verified VSIX artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-vsix
+          path: ./artifact
+
+      - name: Verify artifact digests and publish via OIDC
         env:
-          VSIX_PATH: ${{ steps.prepare.outputs.vsix_path }}
+          VSIX_NAME: ${{ needs.verify.outputs.vsix_name }}
+          VSIX_SHA256: ${{ needs.verify.outputs.vsix_sha256 }}
+          VSCE_TAR_SHA256: ${{ needs.verify.outputs.vsce_tar_sha256 }}
         run: |
           set -euo pipefail
-          npx --yes @vscode/vsce@4.1.1 publish --packagePath "${VSIX_PATH}" --oidc --skip-duplicate
+
+          if [[ ! "${VSIX_NAME}" =~ ^mergelock-vscode-[0-9]+\.[0-9]+\.[0-9]+\.vsix$ ]]; then
+            echo "::error::Invalid VSIX filename '${VSIX_NAME}'."
+            exit 1
+          fi
+          if [[ ! "${VSIX_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid VSIX SHA-256 '${VSIX_SHA256}'."
+            exit 1
+          fi
+          if [[ ! "${VSCE_TAR_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid vsce bundle SHA-256 '${VSCE_TAR_SHA256}'."
+            exit 1
+          fi
+
+          printf '%s  %s\n%s  %s\n' \
+            "${VSIX_SHA256}" "./artifact/${VSIX_NAME}" \
+            "${VSCE_TAR_SHA256}" "./artifact/vsce-cli.tar.gz" | sha256sum -c --strict -
+
+          mkdir -p ./vsce-cli
+          tar -xzf ./artifact/vsce-cli.tar.gz -C ./vsce-cli
+          node ./vsce-cli/node_modules/@vscode/vsce/vsce publish \
+            --packagePath "./artifact/${VSIX_NAME}" \
+            --oidc \
+            --skip-duplicate

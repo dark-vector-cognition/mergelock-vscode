@@ -1210,11 +1210,7 @@ test("Round 5 regressions: streaming SSE without EOF, unevaluated oversized guar
   }
 });
 
-test("GitHub OIDC Trusted Publishing workflow enforces SHA-pinned actions, id-token OIDC, and zero PAT secrets", () => {
-  const workflowPath = path.join(rootDir, ".github", "workflows", "publish.yml");
-  assert.equal(fs.existsSync(workflowPath), true, "Expected .github/workflows/publish.yml to exist");
-  const raw = fs.readFileSync(workflowPath, "utf8");
-
+function validatePublishWorkflowYaml(raw) {
   assert.equal(raw.includes(EM_DASH), false, "publish.yml must not contain em dashes");
   assert.equal(raw.includes(EN_DASH), false, "publish.yml must not contain en dashes");
   assert.equal(raw.includes("VSCE_PAT"), false, "publish.yml must not rely on VSCE_PAT secrets");
@@ -1223,30 +1219,94 @@ test("GitHub OIDC Trusted Publishing workflow enforces SHA-pinned actions, id-to
   assert.equal(raw.includes("persist-credentials: false"), true, "publish.yml checkout must disable persisted git credentials");
   assert.equal(raw.includes("merge-base --is-ancestor"), true, "publish.yml must verify release tag ancestry on origin/main");
 
-  for (const match of raw.matchAll(/^\s*uses:\s*([^\s#]+)/gm)) {
-    assert.match(match[1], /^[^@]+@[0-9a-f]{40}$/, `Action ${match[1]} must be pinned to a 40-char commit SHA`);
+  let usesCount = 0;
+  for (const match of raw.matchAll(/^\s*(?:-\s*)?uses:\s*(['"]?)([^\s#'"]+)\1/gm)) {
+    usesCount++;
+    assert.match(match[2], /^[^@]+@[0-9a-f]{40}$/, `Action ${match[2]} must be pinned to a 40-char commit SHA`);
   }
+  assert.ok(usesCount > 0, "Expected at least one uses: step in publish.yml");
 
   const lines = raw.split("\n");
   let inRunBlock = false;
-  let runIndent = 0;
+  let runKeyIndent = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const runMatch = line.match(/^(\s*)run:\s*\|?\s*(.*)$/);
-    if (runMatch) {
-      assert.equal(runMatch[2].includes("${{"), false, `Untrusted template interpolation on run line ${i + 1}`);
-      inRunBlock = line.trimEnd().endsWith("|");
-      runIndent = runMatch[1].length;
-      continue;
-    }
     if (inRunBlock) {
       if (line.trim().length === 0) continue;
-      const indent = line.match(/^(\s*)/)[1].length;
-      if (indent <= runIndent) {
-        inRunBlock = false;
-      } else {
+      const lineIndent = line.match(/^(\s*)/)[1].length;
+      if (lineIndent > runKeyIndent) {
         assert.equal(line.includes("${{"), false, `Untrusted template interpolation inside run block line ${i + 1}`);
+        continue;
       }
+      inRunBlock = false;
+    }
+
+    const runMatch = line.match(/^(\s*)(-\s*)?run:\s*(.*)$/);
+    if (runMatch) {
+      const leadingSpaces = runMatch[1].length;
+      const dashPrefix = runMatch[2] ? runMatch[2].length : 0;
+      const rhs = runMatch[3].trim();
+      assert.equal(rhs.includes("${{"), false, `Untrusted template interpolation on run line ${i + 1}`);
+      runKeyIndent = leadingSpaces + dashPrefix;
+      inRunBlock = rhs.length === 0 || /^[|>][0-9+-]*(\s+#.*)?$/.test(rhs) || (!rhs.endsWith("'") && !rhs.endsWith('"'));
     }
   }
+
+  const jobsIdx = raw.indexOf("\njobs:\n");
+  assert.notEqual(jobsIdx, -1, "Expected jobs: section in publish.yml");
+  const jobsBody = raw.slice(jobsIdx + 1);
+  const publishIdx = jobsBody.indexOf("\n  publish:\n");
+  assert.notEqual(publishIdx, -1, "Expected isolated publish: job in publish.yml");
+  const verifySection = jobsBody.slice(0, publishIdx);
+  const publishSection = jobsBody.slice(publishIdx);
+
+  assert.equal(verifySection.includes("id-token:"), false, "verify job must not hold id-token permission");
+  assert.equal(publishSection.includes("id-token: write"), true, "publish job must hold id-token: write");
+  assert.equal(publishSection.includes("needs: verify"), true, "publish job must depend on verify job");
+  assert.equal(publishSection.includes("actions/checkout"), false, "publish job must not check out or run repo code");
+  assert.equal(publishSection.includes("pnpm install"), false, "publish job must not run pnpm install");
+  assert.equal(publishSection.includes("pnpm test"), false, "publish job must not run pnpm test");
+  assert.equal(/\b(?:npm|npx)\b/.test(publishSection), false, "publish job must not install packages at runtime");
+}
+
+test("GitHub OIDC Trusted Publishing workflow enforces isolated OIDC job, SHA-pinned actions, and zero PAT secrets", () => {
+  const workflowPath = path.join(rootDir, ".github", "workflows", "publish.yml");
+  assert.equal(fs.existsSync(workflowPath), true, "Expected .github/workflows/publish.yml to exist");
+  const validRaw = fs.readFileSync(workflowPath, "utf8");
+  validatePublishWorkflowYaml(validRaw);
+
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace(/uses: actions\/checkout@[0-9a-f]{40}/, "uses: actions/checkout@v4")),
+    /40-char commit SHA/,
+    "Must reject unpinned list-item or step uses: actions/checkout@v4"
+  );
+  const dashUsesFixture = validRaw.replace(
+    /      - name: Checkout repository\n        uses: actions\/checkout@[0-9a-f]{40}/,
+    "      - uses: actions/checkout@v4"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(dashUsesFixture),
+    /40-char commit SHA/,
+    "Must reject inline list-item - uses: actions/checkout@v4"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n      - run: echo \${{ inputs.release_tag }}\n`),
+    /Untrusted template interpolation on run line/,
+    "Must reject inline list-item - run: interpolation"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n      - name: Bad folded\n        run: >-\n          echo \${{ inputs.release_tag }}\n`),
+    /Untrusted template interpolation inside run block/,
+    "Must reject folded run: >- block scalar interpolation"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n      - run: |\n          echo \${{ github.event.release.tag_name }}\n`),
+    /Untrusted template interpolation inside run block/,
+    "Must reject list-item - run: | literal block scalar interpolation"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n`),
+    /publish job must not check out or run repo code/,
+    "Must reject actions/checkout inside the privileged publish job"
+  );
 });
