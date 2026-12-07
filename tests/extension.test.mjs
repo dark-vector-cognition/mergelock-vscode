@@ -29,7 +29,7 @@ import {
   parseRepoSlugFromRemote,
   validateBaseRef,
 } from "../out/gitDiff.js";
-import { readZipEntriesInMemory } from "../scripts/zip-utils.mjs";
+import { buildZipBuffer, readZipEntriesInMemory } from "../scripts/zip-utils.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -1254,15 +1254,35 @@ function validatePublishWorkflowYaml(raw) {
 
   const jobsIdx = raw.indexOf("\njobs:\n");
   assert.notEqual(jobsIdx, -1, "Expected jobs: section in publish.yml");
+  const topLevelSection = raw.slice(0, jobsIdx);
+  assert.equal(topLevelSection.includes("id-token:"), false, "workflow top-level must not grant id-token");
+  assert.equal(/\npermissions:\n  contents: read\n/.test(topLevelSection), true, "workflow top-level must pin contents: read");
+  assert.equal(raw.includes("write-all"), false, "publish.yml must never grant write-all permissions");
+
   const jobsBody = raw.slice(jobsIdx + 1);
+  const prepareVsceIdx = jobsBody.indexOf("\n  prepare-vsce:\n");
   const publishIdx = jobsBody.indexOf("\n  publish:\n");
+  assert.notEqual(prepareVsceIdx, -1, "Expected isolated prepare-vsce: job in publish.yml");
   assert.notEqual(publishIdx, -1, "Expected isolated publish: job in publish.yml");
-  const verifySection = jobsBody.slice(0, publishIdx);
+  assert.ok(prepareVsceIdx < publishIdx, "Expected prepare-vsce: before publish:");
+
+  const verifySection = jobsBody.slice(0, prepareVsceIdx);
+  const prepareVsceSection = jobsBody.slice(prepareVsceIdx, publishIdx);
   const publishSection = jobsBody.slice(publishIdx);
 
   assert.equal(verifySection.includes("id-token:"), false, "verify job must not hold id-token permission");
-  assert.equal(publishSection.includes("id-token: write"), true, "publish job must hold id-token: write");
-  assert.equal(publishSection.includes("needs: verify"), true, "publish job must depend on verify job");
+  assert.equal(/\n    permissions:\n      contents: read\n/.test(verifySection), true, "verify job must pin contents: read only");
+  assert.equal(verifySection.includes('cmp -s "${BUILT_VSIX}" "release-assets/${EXPECTED_VSIX}"'), true, "verify job must enforce byte-for-byte cmp -s against attached release VSIX");
+  assert.equal(verifySection.includes("path: tag-src/"), true, "verify job must always upload the tag-built VSIX");
+
+  assert.equal(prepareVsceSection.includes("id-token:"), false, "prepare-vsce job must not hold id-token permission");
+  assert.equal(/\n    permissions:\n      contents: none\n/.test(prepareVsceSection), true, "prepare-vsce job must hold zero permissions (contents: none)");
+  assert.equal(prepareVsceSection.includes("actions/checkout"), false, "prepare-vsce job must not check out or run repo code");
+  assert.equal(prepareVsceSection.includes("--ignore-scripts"), true, "prepare-vsce job must disable npm lifecycle scripts");
+
+  assert.equal(/\n    permissions:\n      contents: none\n      id-token: write\n/.test(publishSection), true, "publish job must hold only contents: none and id-token: write");
+  assert.equal(publishSection.includes("needs: [verify, prepare-vsce]"), true, "publish job must depend on verify and prepare-vsce");
+  assert.equal(publishSection.includes("sha256sum -c --strict -"), true, "publish job must verify artifact SHA-256 digests");
   assert.equal(publishSection.includes("actions/checkout"), false, "publish job must not check out or run repo code");
   assert.equal(publishSection.includes("pnpm install"), false, "publish job must not run pnpm install");
   assert.equal(publishSection.includes("pnpm test"), false, "publish job must not run pnpm test");
@@ -1308,5 +1328,55 @@ test("GitHub OIDC Trusted Publishing workflow enforces isolated OIDC job, SHA-pi
     () => validatePublishWorkflowYaml(`${validRaw}\n        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n`),
     /publish job must not check out or run repo code/,
     "Must reject actions/checkout inside the privileged publish job"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: read\n  id-token: write\n")),
+    /workflow top-level must not grant id-token/,
+    "Must reject top-level id-token: write"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("    permissions:\n      contents: read\n", "    permissions: write-all\n")),
+    /write-all/,
+    "Must reject write-all permissions"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace('cmp -s "${BUILT_VSIX}" "release-assets/${EXPECTED_VSIX}"', "true")),
+    /cmp -s/,
+    "Must reject removal of byte-for-byte cmp -s check"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("sha256sum -c --strict -", "cat >/dev/null")),
+    /verify artifact SHA-256 digests/,
+    "Must reject removal of artifact SHA-256 verification in publish job"
+  );
+});
+
+test("readZipEntriesInMemory rejects exact duplicates, case-colliding names, and lowered EOCD entry counts", () => {
+  const dupArchive = buildZipBuffer([
+    { name: "extension/dist/extension.js", data: Buffer.from("evil()\n", "utf8") },
+    { name: "extension/dist/extension.js", data: Buffer.from("clean()\n", "utf8") },
+  ]);
+  assert.throws(() => readZipEntriesInMemory(dupArchive), /Duplicate ZIP entry/, "Must reject exact duplicate entry names");
+
+  const caseDupArchive = buildZipBuffer([
+    { name: "extension/package.json", data: Buffer.from('{"name":"a"}', "utf8") },
+    { name: "extension/PACKAGE.JSON", data: Buffer.from('{"name":"b"}', "utf8") },
+  ]);
+  assert.throws(() => readZipEntriesInMemory(caseDupArchive), /Duplicate ZIP entry/, "Must reject case-insensitive duplicate entry names");
+
+  const twoEntryArchive = Buffer.from(
+    buildZipBuffer([
+      { name: "extension/a.txt", data: Buffer.from("alpha", "utf8") },
+      { name: "extension/extra.js", data: Buffer.from("hidden()", "utf8") },
+    ])
+  );
+  const eocdOffset = twoEntryArchive.length - 22;
+  assert.equal(twoEntryArchive.readUInt32LE(eocdOffset), 0x06054b50);
+  twoEntryArchive.writeUInt16LE(1, eocdOffset + 8);
+  twoEntryArchive.writeUInt16LE(1, eocdOffset + 10);
+  assert.throws(
+    () => readZipEntriesInMemory(twoEntryArchive),
+    /unread Central Directory records/,
+    "Must reject lowered EOCD entry counts that hide extra Central Directory records"
   );
 });

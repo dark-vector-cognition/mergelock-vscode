@@ -103,14 +103,28 @@ export function readZipEntriesInMemory(zipBuffer) {
     throw new Error("Invalid ZIP archive: End of Central Directory signature not found.");
   }
 
+  const diskEntries = zipBuffer.readUInt16LE(eocdOffset + 8);
   const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const centralDirSize = zipBuffer.readUInt32LE(eocdOffset + 12);
   const centralDirOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  const commentLenEocd = zipBuffer.readUInt16LE(eocdOffset + 20);
+
+  if (diskEntries !== totalEntries) {
+    throw new Error("Invalid ZIP archive: multi-disk entry count mismatch.");
+  }
+  if (eocdOffset + 22 + commentLenEocd !== zipBuffer.length) {
+    throw new Error("Invalid ZIP archive: unexpected trailing bytes after End of Central Directory.");
+  }
+  if (centralDirOffset + centralDirSize !== eocdOffset) {
+    throw new Error("Invalid ZIP archive: Central Directory bounds do not match End of Central Directory.");
+  }
 
   const extracted = new Map();
+  const seenCaseInsensitive = new Set();
   let cursor = centralDirOffset;
 
   for (let idx = 0; idx < totalEntries; idx++) {
-    if (zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
+    if (cursor + 46 > eocdOffset || zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
       throw new Error(`Invalid Central Directory header signature at offset ${cursor}.`);
     }
     const method = zipBuffer.readUInt16LE(cursor + 10);
@@ -125,12 +139,25 @@ export function readZipEntriesInMemory(zipBuffer) {
     const name = zipBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
     cursor += 46 + nameLen + extraLen + commentLen;
 
-    if (zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+    const lowerName = name.toLowerCase();
+    if (extracted.has(name) || seenCaseInsensitive.has(lowerName)) {
+      throw new Error(`Duplicate ZIP entry '${name}'.`);
+    }
+    seenCaseInsensitive.add(lowerName);
+
+    if (localHeaderOffset + 30 > centralDirOffset || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
       throw new Error(`Invalid Local File header for entry '${name}'.`);
     }
     const localNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
     const localExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+    const localName = zipBuffer.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localNameLen).toString("utf8");
+    if (localName !== name) {
+      throw new Error(`Local header filename '${localName}' does not match Central Directory entry '${name}'.`);
+    }
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compressedSize > centralDirOffset) {
+      throw new Error(`Compressed data slice out of bounds for '${name}'.`);
+    }
     const compressedSlice = zipBuffer.subarray(dataStart, dataStart + compressedSize);
 
     let data;
@@ -153,6 +180,10 @@ export function readZipEntriesInMemory(zipBuffer) {
     }
 
     extracted.set(name, data);
+  }
+
+  if (cursor !== eocdOffset) {
+    throw new Error("Invalid ZIP archive: unread Central Directory records remain before End of Central Directory.");
   }
 
   return extracted;
