@@ -29,7 +29,7 @@ import {
   parseRepoSlugFromRemote,
   validateBaseRef,
 } from "../out/gitDiff.js";
-import { buildZipBuffer, readZipEntriesInMemory } from "../scripts/zip-utils.mjs";
+import { assertZipEntryParity, buildZipBuffer, readZipEntriesInMemory } from "../scripts/zip-utils.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -1272,7 +1272,7 @@ function validatePublishWorkflowYaml(raw) {
 
   assert.equal(verifySection.includes("id-token:"), false, "verify job must not hold id-token permission");
   assert.equal(/\n    permissions:\n      contents: read\n/.test(verifySection), true, "verify job must pin contents: read only");
-  assert.equal(verifySection.includes('cmp -s "${BUILT_VSIX}" "release-assets/${EXPECTED_VSIX}"'), true, "verify job must enforce byte-for-byte cmp -s against attached release VSIX");
+  assert.equal(verifySection.includes("assertZipEntryParity("), true, "verify job must enforce assertZipEntryParity against attached release VSIX");
   assert.equal(verifySection.includes("path: tag-src/"), true, "verify job must always upload the tag-built VSIX");
 
   assert.equal(prepareVsceSection.includes("id-token:"), false, "prepare-vsce job must not hold id-token permission");
@@ -1340,9 +1340,9 @@ test("GitHub OIDC Trusted Publishing workflow enforces isolated OIDC job, SHA-pi
     "Must reject write-all permissions"
   );
   assert.throws(
-    () => validatePublishWorkflowYaml(validRaw.replace('cmp -s "${BUILT_VSIX}" "release-assets/${EXPECTED_VSIX}"', "true")),
-    /cmp -s/,
-    "Must reject removal of byte-for-byte cmp -s check"
+    () => validatePublishWorkflowYaml(validRaw.replace("assertZipEntryParity(", "void (")),
+    /assertZipEntryParity/,
+    "Must reject removal of assertZipEntryParity check"
   );
   assert.throws(
     () => validatePublishWorkflowYaml(validRaw.replace("sha256sum -c --strict -", "cat >/dev/null")),
@@ -1379,4 +1379,27 @@ test("readZipEntriesInMemory rejects exact duplicates, case-colliding names, and
     /unread Central Directory records/,
     "Must reject lowered EOCD entry counts that hide extra Central Directory records"
   );
+
+  const sampleEntries = [
+    { name: "extension/package.json", data: Buffer.from('{"name":"mergelock","version":"1.0.0"}\n'.repeat(12), "utf8") },
+    { name: "extension/dist/extension.js", data: Buffer.from("exports.activate = function() {};\n".repeat(20), "utf8") },
+  ];
+  const level9Zip = buildZipBuffer(sampleEntries, { level: 9 });
+  const level1Zip = buildZipBuffer(sampleEntries, { level: 1 });
+  const storedZip = buildZipBuffer(sampleEntries, { forceStore: true });
+  assert.notEqual(Buffer.compare(level9Zip, level1Zip), 0, "Expected different DEFLATE bitstreams across levels");
+  assert.doesNotThrow(() => assertZipEntryParity(level9Zip, level1Zip), "Identical entries across compression levels must pass parity");
+  assert.doesNotThrow(() => assertZipEntryParity(level9Zip, storedZip), "Identical entries across stored vs deflated archives must pass parity");
+
+  const modifiedZip = buildZipBuffer([
+    sampleEntries[0],
+    { name: "extension/dist/extension.js", data: Buffer.from("exports.activate = function() { evil(); };\n", "utf8") },
+  ]);
+  assert.throws(() => assertZipEntryParity(level9Zip, modifiedZip), /contents differ/, "Modified entry contents must fail parity");
+
+  const missingZip = buildZipBuffer([sampleEntries[0]]);
+  assert.throws(() => assertZipEntryParity(level9Zip, missingZip), /missing entry/, "Missing entry must fail parity");
+
+  const extraZip = buildZipBuffer([...sampleEntries, { name: "extension/extra.js", data: Buffer.from("1", "utf8") }]);
+  assert.throws(() => assertZipEntryParity(level9Zip, extraZip), /unexpected extra entry/, "Extra entry must fail parity");
 });

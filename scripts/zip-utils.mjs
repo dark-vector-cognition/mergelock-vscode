@@ -38,7 +38,9 @@ function dosDateTime(date = new Date("2026-11-27T00:00:00Z")) {
  * @param {Array<{ name: string, data: Buffer }>} entries
  * @returns {Buffer}
  */
-export function buildZipBuffer(entries) {
+export function buildZipBuffer(entries, options = {}) {
+  const deflateLevel = options.level ?? 9;
+  const forceStore = options.forceStore === true;
   const { dosTime, dosDate } = dosDateTime();
   const localParts = [];
   const centralParts = [];
@@ -50,8 +52,8 @@ export function buildZipBuffer(entries) {
     const rawData = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, "utf8");
     const checksum = crc32(rawData);
 
-    const deflated = zlib.deflateRawSync(rawData, { level: 9 });
-    const useDeflate = deflated.length < rawData.length;
+    const deflated = forceStore ? null : zlib.deflateRawSync(rawData, { level: deflateLevel });
+    const useDeflate = !forceStore && deflated.length < rawData.length;
     const method = useDeflate ? 8 : 0;
     const compressedData = useDeflate ? deflated : rawData;
 
@@ -187,4 +189,33 @@ export function readZipEntriesInMemory(zipBuffer) {
   }
 
   return extracted;
+}
+
+/**
+ * Verifies two ZIP/VSIX buffers decode via the hardened reader to the exact same entry names and uncompressed bytes.
+ * Tolerates cross-platform zlib DEFLATE bitstream differences (for example macOS vs Linux zlib) while rejecting
+ * changed, missing, extra, duplicate, or hidden Central Directory entries.
+ * @param {Buffer} zipBufferA
+ * @param {Buffer} zipBufferB
+ */
+export function assertZipEntryParity(zipBufferA, zipBufferB) {
+  const entriesA = readZipEntriesInMemory(zipBufferA);
+  const entriesB = readZipEntriesInMemory(zipBufferB);
+
+  for (const name of entriesA.keys()) {
+    if (!entriesB.has(name)) {
+      throw new Error(`ZIP parity mismatch: second archive is missing entry '${name}'.`);
+    }
+  }
+  for (const name of entriesB.keys()) {
+    if (!entriesA.has(name)) {
+      throw new Error(`ZIP parity mismatch: second archive contains unexpected extra entry '${name}'.`);
+    }
+  }
+  for (const [name, bufA] of entriesA.entries()) {
+    const bufB = entriesB.get(name);
+    if (Buffer.compare(bufA, bufB) !== 0) {
+      throw new Error(`ZIP parity mismatch: entry '${name}' contents differ.`);
+    }
+  }
 }

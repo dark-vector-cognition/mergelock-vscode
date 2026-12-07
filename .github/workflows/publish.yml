@@ -127,10 +127,15 @@ jobs:
               cd release-assets
               sha256sum -c --strict SHA256SUMS.txt
             )
-            if ! cmp -s "${BUILT_VSIX}" "release-assets/${EXPECTED_VSIX}"; then
-              echo "::error::Release asset ${EXPECTED_VSIX} does not match the deterministic tagged source build byte-for-byte."
-              exit 1
-            fi
+            BUILT_VSIX="${BUILT_VSIX}" RELEASE_VSIX="release-assets/${EXPECTED_VSIX}" node --input-type=module -e '
+              import * as fs from "node:fs";
+              import { assertZipEntryParity } from "./scripts/zip-utils.mjs";
+
+              assertZipEntryParity(
+                fs.readFileSync(process.env.BUILT_VSIX),
+                fs.readFileSync(process.env.RELEASE_VSIX)
+              );
+            '
             rm -rf release-assets
           fi
 
