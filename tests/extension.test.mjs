@@ -1209,3 +1209,44 @@ test("Round 5 regressions: streaming SSE without EOF, unevaluated oversized guar
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("GitHub OIDC Trusted Publishing workflow enforces SHA-pinned actions, id-token OIDC, and zero PAT secrets", () => {
+  const workflowPath = path.join(rootDir, ".github", "workflows", "publish.yml");
+  assert.equal(fs.existsSync(workflowPath), true, "Expected .github/workflows/publish.yml to exist");
+  const raw = fs.readFileSync(workflowPath, "utf8");
+
+  assert.equal(raw.includes(EM_DASH), false, "publish.yml must not contain em dashes");
+  assert.equal(raw.includes(EN_DASH), false, "publish.yml must not contain en dashes");
+  assert.equal(raw.includes("VSCE_PAT"), false, "publish.yml must not rely on VSCE_PAT secrets");
+  assert.equal(raw.includes("id-token: write"), true, "publish.yml must grant job-level id-token: write for OIDC");
+  assert.equal(raw.includes("--oidc"), true, "publish.yml must invoke vsce publish with --oidc");
+  assert.equal(raw.includes("persist-credentials: false"), true, "publish.yml checkout must disable persisted git credentials");
+  assert.equal(raw.includes("merge-base --is-ancestor"), true, "publish.yml must verify release tag ancestry on origin/main");
+
+  for (const match of raw.matchAll(/^\s*uses:\s*([^\s#]+)/gm)) {
+    assert.match(match[1], /^[^@]+@[0-9a-f]{40}$/, `Action ${match[1]} must be pinned to a 40-char commit SHA`);
+  }
+
+  const lines = raw.split("\n");
+  let inRunBlock = false;
+  let runIndent = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const runMatch = line.match(/^(\s*)run:\s*\|?\s*(.*)$/);
+    if (runMatch) {
+      assert.equal(runMatch[2].includes("${{"), false, `Untrusted template interpolation on run line ${i + 1}`);
+      inRunBlock = line.trimEnd().endsWith("|");
+      runIndent = runMatch[1].length;
+      continue;
+    }
+    if (inRunBlock) {
+      if (line.trim().length === 0) continue;
+      const indent = line.match(/^(\s*)/)[1].length;
+      if (indent <= runIndent) {
+        inRunBlock = false;
+      } else {
+        assert.equal(line.includes("${{"), false, `Untrusted template interpolation inside run block line ${i + 1}`);
+      }
+    }
+  }
+});
