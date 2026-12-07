@@ -29,7 +29,7 @@ import {
   parseRepoSlugFromRemote,
   validateBaseRef,
 } from "../out/gitDiff.js";
-import { readZipEntriesInMemory } from "../scripts/zip-utils.mjs";
+import { assertZipEntryParity, buildZipBuffer, readZipEntriesInMemory } from "../scripts/zip-utils.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -1208,4 +1208,198 @@ test("Round 5 regressions: streaming SSE without EOF, unevaluated oversized guar
     await mockServer.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+function validatePublishWorkflowYaml(raw) {
+  assert.equal(raw.includes(EM_DASH), false, "publish.yml must not contain em dashes");
+  assert.equal(raw.includes(EN_DASH), false, "publish.yml must not contain en dashes");
+  assert.equal(raw.includes("VSCE_PAT"), false, "publish.yml must not rely on VSCE_PAT secrets");
+  assert.equal(raw.includes("id-token: write"), true, "publish.yml must grant job-level id-token: write for OIDC");
+  assert.equal(raw.includes("--oidc"), true, "publish.yml must invoke vsce publish with --oidc");
+  assert.equal(raw.includes("persist-credentials: false"), true, "publish.yml checkout must disable persisted git credentials");
+  assert.equal(raw.includes("merge-base --is-ancestor"), true, "publish.yml must verify release tag ancestry on origin/main");
+
+  let usesCount = 0;
+  for (const match of raw.matchAll(/^\s*(?:-\s*)?uses:\s*(['"]?)([^\s#'"]+)\1/gm)) {
+    usesCount++;
+    assert.match(match[2], /^[^@]+@[0-9a-f]{40}$/, `Action ${match[2]} must be pinned to a 40-char commit SHA`);
+  }
+  assert.ok(usesCount > 0, "Expected at least one uses: step in publish.yml");
+
+  const lines = raw.split("\n");
+  let inRunBlock = false;
+  let runKeyIndent = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (inRunBlock) {
+      if (line.trim().length === 0) continue;
+      const lineIndent = line.match(/^(\s*)/)[1].length;
+      if (lineIndent > runKeyIndent) {
+        assert.equal(line.includes("${{"), false, `Untrusted template interpolation inside run block line ${i + 1}`);
+        continue;
+      }
+      inRunBlock = false;
+    }
+
+    const runMatch = line.match(/^(\s*)(-\s*)?run:\s*(.*)$/);
+    if (runMatch) {
+      const leadingSpaces = runMatch[1].length;
+      const dashPrefix = runMatch[2] ? runMatch[2].length : 0;
+      const rhs = runMatch[3].trim();
+      assert.equal(rhs.includes("${{"), false, `Untrusted template interpolation on run line ${i + 1}`);
+      runKeyIndent = leadingSpaces + dashPrefix;
+      inRunBlock = rhs.length === 0 || /^[|>][0-9+-]*(\s+#.*)?$/.test(rhs) || (!rhs.endsWith("'") && !rhs.endsWith('"'));
+    }
+  }
+
+  const jobsIdx = raw.indexOf("\njobs:\n");
+  assert.notEqual(jobsIdx, -1, "Expected jobs: section in publish.yml");
+  const topLevelSection = raw.slice(0, jobsIdx);
+  assert.equal(topLevelSection.includes("id-token:"), false, "workflow top-level must not grant id-token");
+  assert.equal(/\npermissions:\n  contents: read\n/.test(topLevelSection), true, "workflow top-level must pin contents: read");
+  assert.equal(raw.includes("write-all"), false, "publish.yml must never grant write-all permissions");
+
+  const jobsBody = raw.slice(jobsIdx + 1);
+  const prepareVsceIdx = jobsBody.indexOf("\n  prepare-vsce:\n");
+  const publishIdx = jobsBody.indexOf("\n  publish:\n");
+  assert.notEqual(prepareVsceIdx, -1, "Expected isolated prepare-vsce: job in publish.yml");
+  assert.notEqual(publishIdx, -1, "Expected isolated publish: job in publish.yml");
+  assert.ok(prepareVsceIdx < publishIdx, "Expected prepare-vsce: before publish:");
+
+  const verifySection = jobsBody.slice(0, prepareVsceIdx);
+  const prepareVsceSection = jobsBody.slice(prepareVsceIdx, publishIdx);
+  const publishSection = jobsBody.slice(publishIdx);
+
+  assert.equal(verifySection.includes("id-token:"), false, "verify job must not hold id-token permission");
+  assert.equal(/\n    permissions:\n      contents: read\n/.test(verifySection), true, "verify job must pin contents: read only");
+  assert.equal(verifySection.includes("assertZipEntryParity("), true, "verify job must enforce assertZipEntryParity against attached release VSIX");
+  assert.equal(verifySection.includes("path: tag-src/"), true, "verify job must always upload the tag-built VSIX");
+
+  assert.equal(prepareVsceSection.includes("id-token:"), false, "prepare-vsce job must not hold id-token permission");
+  assert.equal(/\n    permissions:\n      contents: none\n/.test(prepareVsceSection), true, "prepare-vsce job must hold zero permissions (contents: none)");
+  assert.equal(prepareVsceSection.includes("actions/checkout"), false, "prepare-vsce job must not check out or run repo code");
+  assert.equal(prepareVsceSection.includes("--ignore-scripts"), true, "prepare-vsce job must disable npm lifecycle scripts");
+
+  assert.equal(/\n    permissions:\n      contents: none\n      id-token: write\n/.test(publishSection), true, "publish job must hold only contents: none and id-token: write");
+  assert.equal(publishSection.includes("needs: [verify, prepare-vsce]"), true, "publish job must depend on verify and prepare-vsce");
+  assert.equal(publishSection.includes("sha256sum -c --strict -"), true, "publish job must verify artifact SHA-256 digests");
+  assert.equal(publishSection.includes("actions/checkout"), false, "publish job must not check out or run repo code");
+  assert.equal(publishSection.includes("pnpm install"), false, "publish job must not run pnpm install");
+  assert.equal(publishSection.includes("pnpm test"), false, "publish job must not run pnpm test");
+  assert.equal(/\b(?:npm|npx)\b/.test(publishSection), false, "publish job must not install packages at runtime");
+}
+
+test("GitHub OIDC Trusted Publishing workflow enforces isolated OIDC job, SHA-pinned actions, and zero PAT secrets", () => {
+  const workflowPath = path.join(rootDir, ".github", "workflows", "publish.yml");
+  assert.equal(fs.existsSync(workflowPath), true, "Expected .github/workflows/publish.yml to exist");
+  const validRaw = fs.readFileSync(workflowPath, "utf8");
+  validatePublishWorkflowYaml(validRaw);
+
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace(/uses: actions\/checkout@[0-9a-f]{40}/, "uses: actions/checkout@v4")),
+    /40-char commit SHA/,
+    "Must reject unpinned list-item or step uses: actions/checkout@v4"
+  );
+  const dashUsesFixture = validRaw.replace(
+    /      - name: Checkout repository\n        uses: actions\/checkout@[0-9a-f]{40}/,
+    "      - uses: actions/checkout@v4"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(dashUsesFixture),
+    /40-char commit SHA/,
+    "Must reject inline list-item - uses: actions/checkout@v4"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n      - run: echo \${{ inputs.release_tag }}\n`),
+    /Untrusted template interpolation on run line/,
+    "Must reject inline list-item - run: interpolation"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n      - name: Bad folded\n        run: >-\n          echo \${{ inputs.release_tag }}\n`),
+    /Untrusted template interpolation inside run block/,
+    "Must reject folded run: >- block scalar interpolation"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n      - run: |\n          echo \${{ github.event.release.tag_name }}\n`),
+    /Untrusted template interpolation inside run block/,
+    "Must reject list-item - run: | literal block scalar interpolation"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(`${validRaw}\n        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n`),
+    /publish job must not check out or run repo code/,
+    "Must reject actions/checkout inside the privileged publish job"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: read\n  id-token: write\n")),
+    /workflow top-level must not grant id-token/,
+    "Must reject top-level id-token: write"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("    permissions:\n      contents: read\n", "    permissions: write-all\n")),
+    /write-all/,
+    "Must reject write-all permissions"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("assertZipEntryParity(", "void (")),
+    /assertZipEntryParity/,
+    "Must reject removal of assertZipEntryParity check"
+  );
+  assert.throws(
+    () => validatePublishWorkflowYaml(validRaw.replace("sha256sum -c --strict -", "cat >/dev/null")),
+    /verify artifact SHA-256 digests/,
+    "Must reject removal of artifact SHA-256 verification in publish job"
+  );
+});
+
+test("readZipEntriesInMemory rejects exact duplicates, case-colliding names, and lowered EOCD entry counts", () => {
+  const dupArchive = buildZipBuffer([
+    { name: "extension/dist/extension.js", data: Buffer.from("evil()\n", "utf8") },
+    { name: "extension/dist/extension.js", data: Buffer.from("clean()\n", "utf8") },
+  ]);
+  assert.throws(() => readZipEntriesInMemory(dupArchive), /Duplicate ZIP entry/, "Must reject exact duplicate entry names");
+
+  const caseDupArchive = buildZipBuffer([
+    { name: "extension/package.json", data: Buffer.from('{"name":"a"}', "utf8") },
+    { name: "extension/PACKAGE.JSON", data: Buffer.from('{"name":"b"}', "utf8") },
+  ]);
+  assert.throws(() => readZipEntriesInMemory(caseDupArchive), /Duplicate ZIP entry/, "Must reject case-insensitive duplicate entry names");
+
+  const twoEntryArchive = Buffer.from(
+    buildZipBuffer([
+      { name: "extension/a.txt", data: Buffer.from("alpha", "utf8") },
+      { name: "extension/extra.js", data: Buffer.from("hidden()", "utf8") },
+    ])
+  );
+  const eocdOffset = twoEntryArchive.length - 22;
+  assert.equal(twoEntryArchive.readUInt32LE(eocdOffset), 0x06054b50);
+  twoEntryArchive.writeUInt16LE(1, eocdOffset + 8);
+  twoEntryArchive.writeUInt16LE(1, eocdOffset + 10);
+  assert.throws(
+    () => readZipEntriesInMemory(twoEntryArchive),
+    /unread Central Directory records/,
+    "Must reject lowered EOCD entry counts that hide extra Central Directory records"
+  );
+
+  const sampleEntries = [
+    { name: "extension/package.json", data: Buffer.from('{"name":"mergelock","version":"1.0.0"}\n'.repeat(12), "utf8") },
+    { name: "extension/dist/extension.js", data: Buffer.from("exports.activate = function() {};\n".repeat(20), "utf8") },
+  ];
+  const level9Zip = buildZipBuffer(sampleEntries, { level: 9 });
+  const level1Zip = buildZipBuffer(sampleEntries, { level: 1 });
+  const storedZip = buildZipBuffer(sampleEntries, { forceStore: true });
+  assert.notEqual(Buffer.compare(level9Zip, level1Zip), 0, "Expected different DEFLATE bitstreams across levels");
+  assert.doesNotThrow(() => assertZipEntryParity(level9Zip, level1Zip), "Identical entries across compression levels must pass parity");
+  assert.doesNotThrow(() => assertZipEntryParity(level9Zip, storedZip), "Identical entries across stored vs deflated archives must pass parity");
+
+  const modifiedZip = buildZipBuffer([
+    sampleEntries[0],
+    { name: "extension/dist/extension.js", data: Buffer.from("exports.activate = function() { evil(); };\n", "utf8") },
+  ]);
+  assert.throws(() => assertZipEntryParity(level9Zip, modifiedZip), /contents differ/, "Modified entry contents must fail parity");
+
+  const missingZip = buildZipBuffer([sampleEntries[0]]);
+  assert.throws(() => assertZipEntryParity(level9Zip, missingZip), /missing entry/, "Missing entry must fail parity");
+
+  const extraZip = buildZipBuffer([...sampleEntries, { name: "extension/extra.js", data: Buffer.from("1", "utf8") }]);
+  assert.throws(() => assertZipEntryParity(level9Zip, extraZip), /unexpected extra entry/, "Extra entry must fail parity");
 });
