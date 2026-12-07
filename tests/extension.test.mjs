@@ -33,7 +33,8 @@ import { assertZipEntryParity, buildZipBuffer, readZipEntriesInMemory } from "..
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const vsixPath = path.join(rootDir, "mergelock-vscode-1.0.0.vsix");
+const pkgMeta = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+const vsixPath = path.join(rootDir, `mergelock-vscode-${pkgMeta.version}.vsix`);
 const optionalIpListPath = process.env.MERGELOCK_IP_LIST_PATH ?? null;
 const EM_DASH = String.fromCharCode(0x2014);
 const EN_DASH = String.fromCharCode(0x2013);
@@ -909,7 +910,9 @@ test("Automated public-release leak test and zero em/en dash audit across repo a
     assert.ok(entries.has(reqName), `VSIX missing ${reqName}`);
   }
   assert.ok(entries.get("[Content_Types].xml").toString("utf8").includes('Extension="vsixmanifest"'));
-  assert.ok(entries.get("extension.vsixmanifest").toString("utf8").includes('Id="mergelock" Version="1.0.0" Publisher="dark-vector-cognition"'));
+  const manifestXml = entries.get("extension.vsixmanifest").toString("utf8");
+  assert.ok(manifestXml.includes('Id="mergelock" Version="1.0.1" Publisher="dark-vector-cognition"'));
+  assert.ok(manifestXml.includes("<DisplayName>MergeLock by DVC</DisplayName>"));
 
   const assertCleanSurface = (label, relPath, text, isText = true) => {
     const lowerPath = relPath.toLowerCase();

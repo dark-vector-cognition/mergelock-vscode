@@ -561,7 +561,7 @@ export async function evaluateDiff(req: EvaluateDiffRequest): Promise<EvaluateDi
         Accept: "application/json, text/event-stream",
         "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
         Authorization: `Bearer ${apiKey}`,
-        "User-Agent": req.userAgent ?? "mergelock-vscode/1.0.0 (vscode)",
+        "User-Agent": req.userAgent ?? "mergelock-vscode/1.0.1 (vscode)",
       },
       body: { jsonrpc: "2.0", id: callId, method: "tools/call", params: { name: toolName, arguments: toolArgs } },
       expectedId: callId,
@@ -702,7 +702,7 @@ export async function verifyReceiptRemote(req: VerifyReceiptRequest): Promise<Ve
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-      "User-Agent": req.userAgent ?? "mergelock-vscode/1.0.0 (vscode)",
+      "User-Agent": req.userAgent ?? "mergelock-vscode/1.0.1 (vscode)",
     },
     body: {
       jsonrpc: "2.0",

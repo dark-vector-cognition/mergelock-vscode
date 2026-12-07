@@ -1,8 +1,8 @@
 {
   "name": "mergelock",
-  "displayName": "MergeLock",
+  "displayName": "MergeLock by DVC",
   "description": "Agents write the code. MergeLock notarizes the handoff. Deterministic pre-push git diff integrity checks for VS Code, Cursor, Windsurf, and VSCodium, with Ed25519 Audit Vault receipts (0 LLMs, 0 raw diffs stored).",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "dark-vector-cognition",
   "license": "MIT",
   "icon": "images/icon.png",

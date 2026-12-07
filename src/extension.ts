@@ -1401,7 +1401,7 @@ export function activate(context: vscode.ExtensionContext): void {
           diff: capture.diff,
           repoName: capture.repoName,
           headSha: capture.headSha,
-          userAgent: `mergelock-vscode/1.0.0 (${ideName}; vscode)`,
+          userAgent: `mergelock-vscode/1.0.1 (${ideName}; vscode)`,
           signal: controller.signal,
         });
         if (myGeneration !== activeGeneration) {
