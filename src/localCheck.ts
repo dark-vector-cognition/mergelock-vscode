@@ -13,25 +13,37 @@ function declaration(code: string): string | undefined {
     ?? /^(?:async\s+)?(?:def\s+(test_\w+)|func\s+(Test\w+))\s*\(/.exec(code)?.slice(1).find(Boolean);
 }
 
-// Mask quoted examples and inline comments before inspecting an added line.
-// A single pass also bounds work on long, unterminated strings.
-function withoutExamples(line: string): string {
-  let quote = "";
-  let start = 0;
-  let text = "";
-  for (let i = 0; i < line.length; i++) {
-    const ch = line.charAt(i);
-    if (quote) {
-      if (ch === "\\") i++;
-      else if (ch === quote) { quote = ""; start = i + 1; }
-    } else if (ch === "'" || ch === '"' || ch === "\x60") {
-      text += line.slice(start, i) + " ";
-      quote = ch;
-    } else if (ch === "#" || (ch === "/" && (line[i + 1] === "/" || line[i + 1] === "*"))) {
-      return text + line.slice(start, i);
+// Keep visible comment and string context on the new side of one hunk.
+// Missing context outside the diff is why source warnings are advisory.
+class HunkText {
+  private end = "";
+
+  executable(line: string): string {
+    let text = "";
+    for (let i = 0; i < line.length; i++) {
+      const ch = line.charAt(i);
+      if (this.end) {
+        if (this.end !== "*/" && ch === "\\") i++;
+        else if (line.startsWith(this.end, i)) {
+          i += this.end.length - 1;
+          this.end = "";
+        }
+      } else if (ch === "#" || line.startsWith("//", i)) {
+        break;
+      } else if (line.startsWith("/*", i)) {
+        this.end = "*/";
+        i++;
+        text += " ";
+      } else if (ch === "'" || ch === '"' || ch === "\x60") {
+        this.end = ch;
+        text += " ";
+      } else {
+        text += ch;
+      }
     }
+    if (this.end === "'" || this.end === '"') this.end = "";
+    return text.trimStart();
   }
-  return quote ? text : text + line.slice(start);
 }
 
 // Line-oriented advice only. Never synthesize a service verdict or a certificate.
@@ -43,6 +55,7 @@ export function checkLocally(capture: Pick<GitDiffCapture, "diff" | "truncated" 
   let file: string | null = null;
   let nextLine = 0;
   let inHunk = false;
+  let source = new HunkText();
   const removed = new Map<string, number>();
   const added = new Set<string>();
 
@@ -52,7 +65,7 @@ export function checkLocally(capture: Pick<GitDiffCapture, "diff" | "truncated" 
   }
   function finish() {
     for (const [name, line] of removed) {
-      if (!added.has(name)) warn("LOCAL_TEST_REMOVED", line, "Test removed. Check that its coverage was preserved.");
+      if (!added.has(name)) warn("LOCAL_TEST_REMOVED", line, "Possible test removal. Check that its coverage was preserved.");
     }
     removed.clear();
     added.clear();
@@ -83,9 +96,9 @@ export function checkLocally(capture: Pick<GitDiffCapture, "diff" | "truncated" 
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) { inHunk = true; nextLine = Number(hunk[1]); continue; }
+    if (hunk) { source = new HunkText(); inHunk = true; nextLine = Number(hunk[1]); continue; }
     if (!file || !inHunk) continue;
-    if (line.startsWith(" ")) { nextLine++; continue; }
+    if (line.startsWith(" ")) { source.executable(line.slice(1)); nextLine++; continue; }
     if (line[0] !== "-" && line[0] !== "+") continue;
     const code = line.slice(1).trimStart();
     const name = declaration(code);
@@ -93,16 +106,16 @@ export function checkLocally(capture: Pick<GitDiffCapture, "diff" | "truncated" 
       if (name) removed.set(name, nextLine);
       continue;
     }
-    if (name) added.add(name);
-    if (/^(?:it|test|describe)\.skip\s*\(/.test(code)) {
-      warn("LOCAL_TEST_SKIPPED", nextLine, "Test skipped. Restore it or explain why it is disabled.");
+    const assertion = source.executable(code);
+    if (name && assertion) added.add(name);
+    if (/^(?:it|test|describe)\.skip\s*\(/.test(assertion)) {
+      warn("LOCAL_TEST_SKIPPED", nextLine, "Possible skipped test. Restore it or explain why it is disabled.");
     }
-    const assertion = withoutExamples(code);
     if (!/^(?:\/\/|#|\*)/.test(code) &&
       (/\bexpect\(\s*true\s*\)\.(?:toBe|toEqual)\(\s*true\s*\)/.test(assertion) ||
        /\bassert(?:\.ok)?\(\s*true\s*\)/.test(assertion) ||
-       /^assert\s+True\s*(?:$|#|,)/.test(code))) {
-      warn("LOCAL_CONSTANT_ASSERTION", nextLine, "This assertion always passes. Assert the actual result.");
+       /^assert\s+True\s*(?:$|,)/.test(assertion))) {
+      warn("LOCAL_CONSTANT_ASSERTION", nextLine, "Possible always-true assertion. Check that the test asserts the actual result.");
     }
     nextLine++;
   }

@@ -1469,6 +1469,11 @@ test("local advisory: path scope, partial input, hostile lines and removed decla
     assert.equal(scan("a.test.ts", "+" + prefix + "expect(true).toBe(true)'").findings.length, 0);
   }
   assert.equal(scan("a.test.ts", "+it('inline', () => { expect(true).toBe(true); })").findings.length, 1);
+  for (const [open, close] of [["/*", "*/"], ["const example = \x60", "\x60"]]) {
+    const block = scan("a.test.ts", "+" + open + "\n+expect(true).toBe(true)\n+" + close + "\n+expect(true).toBe(true)");
+    assert.deepEqual(block.findings.map(f => f.line), [4]);
+    assert.match(block.findings[0].message, /Possible always-true assertion/);
+  }
   assert.equal(scan("a.test.ts", "+// expect(true).toBe(true)").findings.length, 0);
   assert.equal(checkLocally({ diff: "Binary files a/x and b/x differ", truncated: false }).partial, true);
 });
