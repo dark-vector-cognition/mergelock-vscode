@@ -22,6 +22,7 @@ import {
   type MergeLockFinding,
   type ValidatedSettings,
 } from "./client.js";
+import { checkLocally } from "./localCheck.js";
 import { captureBranchDiff, captureWorkingTreeDiff, isAutoCheckEligiblePath } from "./gitDiff.js";
 
 const SECRET_API_KEY_ID = "mergelock.apiKey";
@@ -728,7 +729,8 @@ export function activate(context: vscode.ExtensionContext): void {
   statusBar.command = STATUS_BAR_CLICK_COMMAND;
   let certificatePanel: vscode.WebviewPanel | null = null;
   let latestCertificate: LatestCertificateState | null = null;
-  let cleanState: { workspaceRoot: string; snapshot: WorkspaceSnapshot } | null = null;
+  let previousRemote: LatestCertificateState | null = null;
+  let cleanState: { workspaceRoot: string; snapshot: WorkspaceSnapshot; local?: { label: string; detail: string } } | null = null;
   let freshnessWatchers: fs.FSWatcher[] = [];
   let freshnessPollTimer: ReturnType<typeof setInterval> | null = null;
   let freshnessScanInFlight = false;
@@ -782,6 +784,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const clearLatestCertificateState = (): void => {
     closeFreshnessWatchers();
     latestCertificate = null;
+    previousRemote = null;
     cleanState = null;
     diagnostics.clear();
     if (certificatePanel) {
@@ -877,6 +880,7 @@ export function activate(context: vscode.ExtensionContext): void {
     color?: string,
     bg?: vscode.ThemeColor,
   ): void => {
+    statusBar.command = STATUS_BAR_CLICK_COMMAND;
     statusBar.text = text;
     statusBar.color = color;
     statusBar.backgroundColor = bg;
@@ -959,15 +963,18 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const dirtyRoot = cleanState.workspaceRoot;
+      const local = cleanState.local;
+      if (local) diagnostics.clear();
       cleanState = null;
       closeFreshnessWatchers();
       const activeRoot = findGitWorkspaceRoot();
       if (activeAbortController === null && (!activeRoot || path.resolve(activeRoot) === path.resolve(dirtyRoot))) {
         setStatus(
           "$(history) MergeLock: Out of Date",
-          "Workspace files or Git state changed since the last clean check. Click to re-check current changes.",
+          "Workspace files or Git state changed. Click to re-check current changes.",
           "#d4a762",
         );
+        if (local) statusBar.command = "mergelock.checkLocal";
       }
       return;
     }
@@ -1124,12 +1131,20 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const key = await getStoredApiKey();
+    if (activeAbortController) return;
+    if (cleanState?.local && path.resolve(cleanState.workspaceRoot) === path.resolve(gitRoot)) {
+      verifyCertificateFreshness();
+      if (cleanState?.local) {
+        setStatus(cleanState.local.label, cleanState.local.detail);
+        statusBar.command = "mergelock.checkLocal";
+        statusBar.show();
+      }
+      return;
+    }
     if (!key) {
       clearLatestCertificateState();
-      setStatus(
-        "$(key) MergeLock: Connect Key",
-        "Connect your MergeLock API key (stored via editor SecretStorage, never settings.json) or install the free GitHub App.",
-      );
+      setStatus("$(search) MergeLock: Check Locally", "Check saved Git changes for common test issues. No key or upload.");
+      statusBar.command = "mergelock.checkLocal";
       statusBar.show();
       return;
     }
@@ -1243,6 +1258,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const runIntegrityCheck = async (params: {
     mode: "working-tree" | "branch";
     interactive: boolean;
+    localOnly?: boolean;
     preferredUri?: vscode.Uri;
     expectedWorkspaceRoot?: string;
   }): Promise<void> => {
@@ -1266,8 +1282,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       return;
     }
-    let apiKey = await getStoredApiKey();
-    if (!apiKey) {
+    let apiKey = params.localOnly ? null : await getStoredApiKey();
+    if (!apiKey && (!params.interactive || params.mode === "branch")) {
       if (!params.interactive) {
         await refreshIdleStatusBar();
         return;
@@ -1279,7 +1295,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     let settings: ValidatedSettings;
     try {
-      settings = readValidatedSettings(vscode.Uri.file(workspaceRoot));
+      settings = apiKey ? readValidatedSettings(vscode.Uri.file(workspaceRoot)) : validateSettings({});
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Invalid MergeLock configuration.";
       logError("settingsValidation", err);
@@ -1338,6 +1354,42 @@ export function activate(context: vscode.ExtensionContext): void {
           await refreshIdleStatusBar();
           return;
         }
+      }
+      if (!apiKey) {
+        // Keep the last connected result as an explicitly unwatched snapshot.
+        const previous = latestCertificate ?? previousRemote;
+        clearLatestCertificateState();
+        if (previous && previous.workspaceRoot === workspaceRoot) {
+          previousRemote = { ...previous, freshnessUntracked: true, scopeLabel: previous.scopeLabel.startsWith("Previous remote")
+            ? previous.scopeLabel : "Previous remote check: " + previous.scopeLabel };
+        }
+        statusBar.command = "mergelock.checkLocal";
+        if (workspaceMutatedDuringActiveCheck ||
+            (preCaptureSnapshot.complete && hasWorkspaceChangedSince(workspaceRoot, preCaptureSnapshot))) {
+          setStatus("$(history) MergeLock: Out of Date", "Changes detected during the local check. Click to retry.");
+          statusBar.command = "mergelock.checkLocal";
+          return;
+        }
+        const { findings, files, partial } = checkLocally(capture);
+        const first = findings[0];
+        const summary = first ? findings.length + (findings.length === 1 ? " warning" : " warnings")
+          : !capture.diff.trim() && !partial ? "No saved changes"
+          : !files ? "No supported test changes" : "No matches in " + files + (files === 1 ? " test file" : " test files");
+        const note = first ? first.file + ":" + first.line + " " + first.message + " See Problems."
+          : "Checks common test removals, skips and constant assertions in saved Git changes.";
+        const watched = preCaptureSnapshot.complete && attachFreshnessWatchersForRoot(workspaceRoot);
+        const label = (first || partial ? "$(warning)" : "$(search)") + " MergeLock: Local " + (partial ? "(partial) " : "") + summary;
+        const detail = "MergeLock local check. " + summary + ". " + note +
+          (partial ? " Partial results. Some changes or warnings were omitted." : "") +
+          (watched ? "" : " Snapshot only. Run again after edits.");
+        cleanState = { workspaceRoot, snapshot: preCaptureSnapshot, local: { label, detail } };
+        for (const entry of mapFindingsToDiagnostics(workspaceRoot, findings).values()) {
+          diagnostics.set(entry.uri, entry.diagnostics);
+        }
+        setStatus(label, detail);
+        statusBar.command = "mergelock.checkLocal";
+        fireAndLog(first || partial ? vscode.window.showWarningMessage(detail) : vscode.window.showInformationMessage(detail), "localCheck");
+        return;
       }
       if (capture.diff.trim().length === 0 && !capture.truncated) {
         clearLatestCertificateState();
@@ -1401,7 +1453,7 @@ export function activate(context: vscode.ExtensionContext): void {
           diff: capture.diff,
           repoName: capture.repoName,
           headSha: capture.headSha,
-          userAgent: `mergelock-vscode/1.0.1 (${ideName}; vscode)`,
+          userAgent: `mergelock-vscode/1.1.0 (${ideName}; vscode)`,
           signal: controller.signal,
         });
         if (myGeneration !== activeGeneration) {
@@ -1440,6 +1492,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
       cleanState = null;
+      previousRemote = null;
       latestCertificate = {
         result,
         scopeLabel,
@@ -1532,7 +1585,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const handleStatusBarClick = async (): Promise<void> => {
     const key = await getStoredApiKey();
     if (!key) {
-      await promptConnectKeyFlow();
+      await runIntegrityCheck({ mode: "working-tree", interactive: true, localOnly: true });
       return;
     }
     verifyCertificateFreshness();
@@ -1594,6 +1647,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(STATUS_BAR_CLICK_COMMAND, () =>
       handleStatusBarClick().catch((err) => logError("statusBarClick", err)),
     ),
+    vscode.commands.registerCommand("mergelock.checkLocal", () =>
+      runIntegrityCheck({ mode: "working-tree", interactive: true, localOnly: true }).catch((err) => logError("checkLocal", err)),
+    ),
     vscode.commands.registerCommand("mergelock.checkDiff", () =>
       runIntegrityCheck({ mode: "working-tree", interactive: true }).catch((err) => logError("checkDiff", err)),
     ),
@@ -1615,19 +1671,13 @@ export function activate(context: vscode.ExtensionContext): void {
         openOrRevealCertificatePanel(latestCertificate);
         return;
       }
-      Promise.resolve(
-        vscode.window.showInformationMessage(
-          "No MergeLock integrity certificate in this session yet. Run a diff check first.",
-          "Check Diff Now",
-        ),
-      )
-        .then((choice) => {
-          if (choice === "Check Diff Now") {
-            return runIntegrityCheck({ mode: "working-tree", interactive: true });
-          }
-          return undefined;
-        })
-        .catch((err) => logError("showCertificatePrompt", err));
+      if (previousRemote && findGitWorkspaceRoot() === previousRemote.workspaceRoot) {
+        openOrRevealCertificatePanel(previousRemote);
+        return;
+      }
+      fireAndLog(vscode.window.showInformationMessage(
+        "No connected result is available. Local checks do not issue certificates. Connected checks require a workspace key.",
+      ), "showCertificatePrompt");
     }),
     vscode.commands.registerCommand("mergelock.reportFeedback", () => {
       const receiptId =
@@ -1702,10 +1752,12 @@ export function activate(context: vscode.ExtensionContext): void {
           clearPendingSaveForRoot(rootKey);
         }
       }
+      if (previousRemote && !isWorkspaceRootStillOpen(previousRemote.workspaceRoot)) clearLatestCertificateState();
       if (latestCertificate && !isWorkspaceRootStillOpen(latestCertificate.workspaceRoot)) {
         clearLatestCertificateState();
       }
       if (cleanState && !isWorkspaceRootStillOpen(cleanState.workspaceRoot)) {
+        if (cleanState.local) diagnostics.clear();
         cleanState = null;
         closeFreshnessWatchers();
       }
