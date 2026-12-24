@@ -1,8 +1,22 @@
 # MergeLock for VS Code, Cursor, Windsurf, and Open VSX Editors
 
-**Agents write the code. MergeLock notarizes the handoff.**
+**Catch a deleted test before you push.** Check your own Git changes locally without installing the GitHub App or generating a key.
 
-MergeLock is the independent third-party clearinghouse and pre-push integrity gate (`0 LLMs · 0 raw diffs stored`) for teams shipping with coding agents in VS Code, Cursor, Windsurf, VSCodium, and GitHub. Before `git push`, MergeLock evaluates unified Git diffs against deterministic integrity guardrails (weakened or skipped tests, CI workflow bypasses, hollow assertions, permissive SQL row-level security policies, and leaked credentials), surfaces file and line diagnostics in your **Problems** tab, and on Audit Vault issues hash-chained `Ed25519` receipts (`mergelock-receipt.v2` and `mergelock-override-attestation.v1`).
+## Quick Start
+
+1. Open a Git repository in VS Code. Save a change to a test file.
+2. Click **MergeLock: Check Locally** in the status bar or run it from the Command Palette.
+3. Read the result in the notification and open **Problems** for file and line warnings. Fix the change, save and run again.
+
+Try it in a scratch repository. Save `expect(true).toBe(true);` in `example.test.ts` and run the check. Replace the constant with a real test of the result and rerun.
+
+This command works offline, even with a key configured. It checks staged and unstaged changes separately, plus untracked files Git does not ignore. A staged warning can remain until you stage your correction. It sends no diff, uses no validation allowance and creates no certificate. Separately enabled remote checks on save still run when you save.
+
+The local check looks for deleted test files, removed single-line test declarations (JavaScript or TypeScript, Python and Go), common JavaScript test skips and simple always-true assertions. It uses test file names such as `*.test.ts`, `*.spec.js`, `test_*.py`, `*_test.go` and test directories. It can miss patterns or flag a rename. It does not run the test suite or enforce merge policy. If results are partial, review omitted changes and rerun with a smaller diff.
+
+## Optional connected checks
+
+For full remote checks, install the [MergeLock GitHub App](https://github.com/apps/mergelock-by-dvc), [create a workspace key](https://mergelock.darkvectorcognition.ai/welcome) and run **MergeLock: Set Workspace API Key**. With a key, **Check Uncommitted & Staged Diff** and **Check Branch Diff Against Base** send the captured diff to your configured service. Open the status bar certificate to inspect a remote result.
 
 - **0 LLMs**: Independent clearinghouse diff verification with zero generative models in the loop.
 - **0 Raw Diffs Stored**: Your unified Git diff is evaluated in ephemeral memory over HTTPS and discarded immediately.
@@ -15,18 +29,12 @@ MergeLock is the independent third-party clearinghouse and pre-push integrity ga
 
 One standard `.vsix` runs unmodified across VS Code (`>= 1.85.0`) and Open VSX-compatible downstream editors, including Cursor, Windsurf, VSCodium, Positron, and Gitpod.
 
-## Quick Start
-
-1. Install the [MergeLock GitHub App](https://github.com/apps/mergelock-by-dvc) and issue a validation-only `mlk_...` workspace key in one click at [mergelock.darkvectorcognition.ai/welcome](https://mergelock.darkvectorcognition.ai/welcome).
-2. Click `MergeLock: Connect Key` in the IDE status bar (or run **MergeLock: Set Workspace API Key** from the Command Palette) and paste your `mlk_` key.
-3. Run **MergeLock: Check Uncommitted & Staged Diff** (or opt into `mergelock.checkOnSave` in Settings if you want automatic checks on save).
-4. Review file and line diagnostics in the **Problems** panel, or click the status bar shield to open the Smoked Obsidian **Integrity Certificate** panel.
-
 ## Commands
 
 | Command | Title | Purpose |
 | --- | --- | --- |
-| `mergelock.checkDiff` | `MergeLock: Check Uncommitted & Staged Diff` | Evaluates staged index changes (`git diff --cached`), unstaged working-tree changes (`git diff`), and untracked non-ignored files. |
+| `mergelock.checkLocal` | `MergeLock: Check Locally` | Checks saved test changes locally, even with a stored key. |
+| `mergelock.checkDiff` | `MergeLock: Check Uncommitted & Staged Diff` | Runs locally without a key. With a key, evaluates staged index changes (`git diff --cached`), unstaged working-tree changes (`git diff`), and untracked non-ignored files. |
 | `mergelock.checkBranchDiff` | `MergeLock: Check Branch Diff Against Base` | Evaluates committed branch changes against `mergelock.baseRef` (`git diff <baseRef>...HEAD`). |
 | `mergelock.setApiKey` | `MergeLock: Set Workspace API Key` | Saves your `mlk_` Bearer API key via the editor's `SecretStorage` API (storage and persistence are managed by the editor, never `settings.json`). |
 | `mergelock.clearApiKey` | `MergeLock: Clear Workspace API Key` | Removes the stored `mlk_` API key from editor `SecretStorage`, cancels any running check, and clears active diagnostics. |
@@ -41,7 +49,7 @@ One standard `.vsix` runs unmodified across VS Code (`>= 1.85.0`) and Open VSX-c
 | `mergelock.baseRef` | `origin/HEAD` | `resource` | Base Git ref used when checking a branch diff (`origin/HEAD`, `origin/main`, etc.). |
 | `mergelock.checkOnSave` | `false` | `machine` | Opt-in (user/machine setting only; workspace overrides are ignored): runs a 1500ms-debounced check of the full uncommitted, staged, and untracked working-tree diff when saving test, CI workflow, or SQL files. Each distinct billable diff consumes 1 validation from your plan allowance. |
 
-## Plans & Allowances
+## Connected Plans & Allowances
 
 - **Open Source & Starter ($0)**: Unlimited public GitHub open-source repositories (`0` validations and `0` repository slots when verified via the GitHub App) + `25` lifetime private validations on `1` private repository (never resets monthly). Includes full deterministic pass/fail findings; `0` signed receipt copies. Documentation-only diffs consume `0` validations.
 - **Workspace ($15/mo flat)**: `1,000` monthly validations across up to `10` private GitHub repositories, plus IDE, CLI, and Remote MCP pre-flight checks (`0` repository slots consumed by MCP checks; `0` signed receipt copies).

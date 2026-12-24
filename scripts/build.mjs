@@ -29,6 +29,7 @@ async function main() {
   await esbuild.build({
     entryPoints: [
       path.join(rootDir, "src", "gitDiff.ts"),
+      path.join(rootDir, "src", "localCheck.ts"),
       path.join(rootDir, "src", "client.ts"),
       path.join(rootDir, "src", "certificateHtml.ts"),
     ],

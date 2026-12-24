@@ -1,8 +1,8 @@
 {
   "name": "mergelock",
   "displayName": "MergeLock by DVC",
-  "description": "Agents write the code. MergeLock notarizes the handoff. Deterministic pre-push git diff integrity checks for VS Code, Cursor, Windsurf, and VSCodium, with Ed25519 Audit Vault receipts (0 LLMs, 0 raw diffs stored).",
-  "version": "1.0.1",
+  "description": "Catch deleted tests, skipped tests and always-true assertions in saved Git changes. Run locally without a GitHub App or API key. Connect a workspace for remote checks.",
+  "version": "1.1.0",
   "publisher": "dark-vector-cognition",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -38,6 +38,10 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "mergelock.checkLocal",
+        "title": "MergeLock: Check Locally"
+      },
       {
         "command": "mergelock.checkDiff",
         "title": "MergeLock: Check Uncommitted & Staged Diff"

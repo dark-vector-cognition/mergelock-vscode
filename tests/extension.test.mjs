@@ -517,7 +517,7 @@ test("dist/extension.js: end-to-end activation, Keychain SecretStorage, Diagnost
 
   try {
     await new Promise((r) => setTimeout(r, 40));
-    assert.equal(rig.state.statusBar.text, "$(key) MergeLock: Connect Key");
+    assert.equal(rig.state.statusBar.text, "$(search) MergeLock: Check Locally");
 
     await rig.commands.get("mergelock.setApiKey")();
     assert.equal(rig.secretMap.get("mergelock.apiKey"), "mlk_keychain_stored_99999");
@@ -611,7 +611,7 @@ test("dist/extension.js: partial-check truncation guard, untracked files, clearA
     await rig.commands.get("mergelock.clearApiKey")();
     await inflight;
     assert.equal(serverCallCount, 3);
-    assert.equal(rig.state.statusBar.text, "$(key) MergeLock: Connect Key");
+    assert.equal(rig.state.statusBar.text, "$(search) MergeLock: Check Locally");
     assert.equal(rig.diagnostics.size, 0);
     assert.equal(rig.state.panel, null);
 
@@ -911,7 +911,7 @@ test("Automated public-release leak test and zero em/en dash audit across repo a
   }
   assert.ok(entries.get("[Content_Types].xml").toString("utf8").includes('Extension="vsixmanifest"'));
   const manifestXml = entries.get("extension.vsixmanifest").toString("utf8");
-  assert.ok(manifestXml.includes('Id="mergelock" Version="1.0.1" Publisher="dark-vector-cognition"'));
+  assert.ok(manifestXml.includes('Id="mergelock" Version="1.1.0" Publisher="dark-vector-cognition"'));
   assert.ok(manifestXml.includes("<DisplayName>MergeLock by DVC</DisplayName>"));
 
   const assertCleanSurface = (label, relPath, text, isText = true) => {
@@ -1405,4 +1405,55 @@ test("readZipEntriesInMemory rejects exact duplicates, case-colliding names, and
 
   const extraZip = buildZipBuffer([...sampleEntries, { name: "extension/extra.js", data: Buffer.from("1", "utf8") }]);
   assert.throws(() => assertZipEntryParity(level9Zip, extraZip), /unexpected extra entry/, "Extra entry must fail parity");
+});
+
+test("first check: keyless status, corrected changes and explicit offline checks with a saved key", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ml-local-"));
+  const target = path.join(dir, "tests", "login.test.ts");
+  const original = "it('login', () => expect(login()).toBe(true));\n";
+  initGitRepo(dir, undefined, { "tests/login.test.ts": original });
+  let requests = 0;
+  const server = await startMockMcpServer((_req, res) => { requests++; res.end(); });
+  const rig = mountExtensionRig({ folders: [dir], endpointUrl: server.url });
+  try {
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(rig.state.statusBar.command, "mergelock.checkLocal");
+    fs.writeFileSync(target, "it.skip('login', () => expect(true).toBe(true));\n");
+    await rig.commands.get(rig.state.statusBar.command)();
+    assert.deepEqual([...rig.diagnostics.values()].flat().map(d => d.code), ["LOCAL_TEST_SKIPPED", "LOCAL_CONSTANT_ASSERTION"]);
+    assert.equal(rig.secretMap.size, 0);
+    fs.writeFileSync(target, original);
+    await rig.commands.get("mergelock.checkDiff")();
+    assert.equal(rig.diagnostics.size, 0);
+    assert.match(rig.state.statusBar.tooltip, /No saved/);
+    await rig.commands.get("mergelock.setApiKey")();
+    fs.unlinkSync(target);
+    await rig.commands.get("mergelock.checkLocal")();
+    assert.match(rig.state.statusBar.tooltip, /login.test.ts/);
+    assert.equal(rig.state.statusBar.command, "mergelock.checkLocal");
+    assert.equal(requests, 0);
+    assert.equal(rig.state.panel, null);
+    assert.deepEqual(rig.errorMessages, []);
+  } finally {
+    rig.dispose();
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("local advisory: path scope, partial input, hostile lines and removed declarations", async () => {
+  const { checkLocally } = await import("../out/localCheck.js");
+  const scan = (file, change, truncated = false) => checkLocally({
+    diff: "diff --git a/x b/x\n--- a/" + file + "\n+++ b/" + file + "\n@@ -1 +1 @@\n" + change,
+    truncated,
+  });
+  assert.equal(scan("../test_auth.py", "+assert True").partial, true);
+  assert.equal(scan("../test_auth.py", "+assert True").findings.length, 0);
+  assert.equal(scan("test_auth.py", "+assert True", true).partial, true);
+  assert.equal(scan("test_auth.py", "-def test_login():").findings[0].ruleId, "LOCAL_TEST_REMOVED");
+  assert.equal(scan("test_auth.py", "+assert True == result").findings.length, 0);
+  assert.equal(scan("lib.ts", "+expect(true).toBe(true)").files, 0);
+  assert.equal(scan("a.test.ts", "+" + " ".repeat(200000) + "it(").findings.length, 0);
+  assert.equal(scan("a.test.ts", "+// expect(true).toBe(true)").findings.length, 0);
+  assert.equal(checkLocally({ diff: "Binary files a/x and b/x differ", truncated: false }).partial, true);
 });
