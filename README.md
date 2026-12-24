@@ -10,7 +10,7 @@
 
 Try it in a scratch repository. Save `expect(true).toBe(true);` in `example.test.ts` and run the check. Replace the constant with a real test of the result and rerun.
 
-This command works offline, even with a key configured. It checks staged and unstaged changes separately, plus untracked files Git does not ignore. A staged warning can remain until you stage your correction. It sends no diff, uses no validation allowance and creates no certificate. Separately enabled remote checks on save still run when you save.
+This command works offline, even with a key configured. It checks staged and unstaged changes separately, plus untracked files Git does not ignore. A staged warning can remain until you stage your correction. It sends no diff, uses no validation allowance and creates no certificate. After switching to local checks, **View Latest Integrity Certificate** can reopen the last connected result as an unwatched snapshot. Separately enabled remote checks on save still run when you save.
 
 The local check looks for deleted test files, removed single-line test declarations (JavaScript or TypeScript, Python and Go), common JavaScript test skips and simple always-true assertions. It uses test file names such as `*.test.ts`, `*.spec.js`, `test_*.py`, `*_test.go` and test directories. It can miss patterns or flag a rename. It does not run the test suite or enforce merge policy. If results are partial, review omitted changes and rerun with a smaller diff.
 

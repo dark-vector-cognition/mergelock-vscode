@@ -537,6 +537,12 @@ test("dist/extension.js: end-to-end activation, Keychain SecretStorage, Diagnost
     assert.equal(rig.state.panel.options.enableScripts, false);
     assert.ok(rig.state.panel.webview.html.includes("BLOCKED") && rig.state.panel.webview.html.includes("rcpt_EXT_777"));
 
+    await rig.commands.get("mergelock.checkLocal")();
+    await rig.commands.get("mergelock.showCertificate")();
+    assert.match(rig.state.panel.webview.html, /rcpt_EXT_777/);
+    assert.match(rig.state.panel.title, /Unwatched|Out of Date/);
+    assert.match(rig.state.statusBar.text, /Local/);
+
     fs.writeFileSync(loginTestPath, "it('works', () => expect(1).toBe(1));\n", "utf8");
     await rig.commands.get("mergelock.checkDiff")();
     assert.equal(rig.state.statusBar.text, "$(shield) MergeLock: Clean");
@@ -1422,6 +1428,11 @@ test("first check: keyless status, corrected changes and explicit offline checks
     await rig.commands.get(rig.state.statusBar.command)();
     assert.deepEqual([...rig.diagnostics.values()].flat().map(d => d.code), ["LOCAL_TEST_SKIPPED", "LOCAL_CONSTANT_ASSERTION"]);
     assert.equal(rig.secretMap.size, 0);
+    const messages = [];
+    rig.vscodeMock.window.showInformationMessage = async (...args) => { messages.push(args); };
+    await rig.commands.get("mergelock.showCertificate")();
+    assert.match(messages[0][0], /Local checks do not issue certificates/);
+    assert.equal(messages[0].length, 1);
     fs.writeFileSync(target, original);
     await rig.commands.get("mergelock.checkDiff")();
     assert.equal(rig.diagnostics.size, 0);
@@ -1454,6 +1465,10 @@ test("local advisory: path scope, partial input, hostile lines and removed decla
   assert.equal(scan("test_auth.py", "+assert True == result").findings.length, 0);
   assert.equal(scan("lib.ts", "+expect(true).toBe(true)").files, 0);
   assert.equal(scan("a.test.ts", "+" + " ".repeat(200000) + "it(").findings.length, 0);
+  for (const prefix of ["const explanation = '", "const result = client(); // ", "/* ", "const t = `"]) {
+    assert.equal(scan("a.test.ts", "+" + prefix + "expect(true).toBe(true)'").findings.length, 0);
+  }
+  assert.equal(scan("a.test.ts", "+it('inline', () => { expect(true).toBe(true); })").findings.length, 1);
   assert.equal(scan("a.test.ts", "+// expect(true).toBe(true)").findings.length, 0);
   assert.equal(checkLocally({ diff: "Binary files a/x and b/x differ", truncated: false }).partial, true);
 });

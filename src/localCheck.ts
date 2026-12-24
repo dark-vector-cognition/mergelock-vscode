@@ -13,6 +13,27 @@ function declaration(code: string): string | undefined {
     ?? /^(?:async\s+)?(?:def\s+(test_\w+)|func\s+(Test\w+))\s*\(/.exec(code)?.slice(1).find(Boolean);
 }
 
+// Mask quoted examples and inline comments before inspecting an added line.
+// A single pass also bounds work on long, unterminated strings.
+function withoutExamples(line: string): string {
+  let quote = "";
+  let start = 0;
+  let text = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i);
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) { quote = ""; start = i + 1; }
+    } else if (ch === "'" || ch === '"' || ch === "\x60") {
+      text += line.slice(start, i) + " ";
+      quote = ch;
+    } else if (ch === "#" || (ch === "/" && (line[i + 1] === "/" || line[i + 1] === "*"))) {
+      return text + line.slice(start, i);
+    }
+  }
+  return quote ? text : text + line.slice(start);
+}
+
 // Line-oriented advice only. Never synthesize a service verdict or a certificate.
 export function checkLocally(capture: Pick<GitDiffCapture, "diff" | "truncated" | "incompleteHunk">) {
   const findings: MergeLockFinding[] = [];
@@ -76,9 +97,10 @@ export function checkLocally(capture: Pick<GitDiffCapture, "diff" | "truncated" 
     if (/^(?:it|test|describe)\.skip\s*\(/.test(code)) {
       warn("LOCAL_TEST_SKIPPED", nextLine, "Test skipped. Restore it or explain why it is disabled.");
     }
+    const assertion = withoutExamples(code);
     if (!/^(?:\/\/|#|\*)/.test(code) &&
-      (/\bexpect\(\s*true\s*\)\.(?:toBe|toEqual)\(\s*true\s*\)/.test(code) ||
-       /\bassert(?:\.ok)?\(\s*true\s*\)/.test(code) ||
+      (/\bexpect\(\s*true\s*\)\.(?:toBe|toEqual)\(\s*true\s*\)/.test(assertion) ||
+       /\bassert(?:\.ok)?\(\s*true\s*\)/.test(assertion) ||
        /^assert\s+True\s*(?:$|#|,)/.test(code))) {
       warn("LOCAL_CONSTANT_ASSERTION", nextLine, "This assertion always passes. Assert the actual result.");
     }
